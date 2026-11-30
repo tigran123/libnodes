@@ -84,6 +84,43 @@ def test_dangling_symlink_is_skipped_not_fatal(index):
     assert index.meta().entry_count > 0
 
 
+def test_a_link_that_leads_anywhere_but_the_vault_is_no_book(settings, library, tmp_path):
+    """The tree arrives from an upstream that serves the public, and a push dereferences:
+    a link to a file of this host's own would send that file to a device. Inside the tree
+    (the app's secrets), outside it (absolute, or climbing), or into the vault by way of a
+    second link, none is indexed, and so none can be browsed or pushed. Counted, and a
+    plain file is left alone."""
+    import os
+
+    from libnodes.library import LibraryIndex
+
+    secret = tmp_path / "outside.txt"
+    secret.write_text("this host's own")
+    good = os.readlink(library / "Science" / "Chess" / "Tal.pdf")
+    (library / "Science" / "Chess" / "app.pdf").symlink_to("../../urantia-library/secrets.env")
+    (library / "Science" / "Chess" / "abs.pdf").symlink_to(secret)
+    (library / "Science" / "Chess" / "up.pdf").symlink_to("../../../outside.txt")
+    (library / "Science" / "Chess" / "twice.pdf").symlink_to("Tal.pdf")
+    (library / "Science" / "Chess" / "again.pdf").symlink_to(good)
+    (library / "Science" / "Chess" / "plain.txt").write_text("a plain file")
+    named = tmp_path / ("ab" * 32)
+    named.write_text("named like a blob, and no blob of this vault")
+    (library / "Science" / "Chess" / "named.pdf").symlink_to(named)
+    (library / "Science" / "Chess" / "into.pdf").symlink_to(
+        "../../.data/" + good.rsplit("/", 1)[1])
+
+    ix = LibraryIndex(settings)
+    ix.reindex()
+    for name in ("app.pdf", "abs.pdf", "up.pdf", "twice.pdf", "named.pdf"):
+        assert ix.entry(f"Science/Chess/{name}") is None, name
+    for name in ("Tal.pdf", "again.pdf", "into.pdf", "plain.txt"):
+        assert ix.entry(f"Science/Chess/{name}") is not None, name
+    import sqlite3
+
+    conn = sqlite3.connect(ix.db_path)
+    assert conn.execute("SELECT v FROM meta WHERE k = 'foreign'").fetchone() == ("5",)
+
+
 def test_filter_narrows_the_current_level(index):
     """The filter box narrows the listing in front of you; it is not a search.
 

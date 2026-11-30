@@ -45,7 +45,9 @@ what is left, with pointers into the code. Keep the two from contradicting each 
       That is correct and stays: pi5 is strictly downstream, nothing but a pull writes
       `/Books` here, so a local-only file there is stale by the same definition every
       pruned symlink is. Not added to `config.PULL_EXCLUDES` — an exclude would make them
-      the one part of the tree that silently stops replicating.
+      the one part of the tree that silently stops replicating. *Revisited 2026-11-30:*
+      on the upstream since then they are tigran's own links into the app's checkout,
+      which a pull excludes, so they are in `config.PULL_BOUNDARY` with `.claude/`.
 
 - [x] **A mirror's prune does not retract its manifest rows.** *(Done.)* `JobRunner._debit`
       retracts what any non-dry-run job pruned, at either end.

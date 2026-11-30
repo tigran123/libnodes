@@ -472,8 +472,14 @@ def _pull_plan(app: AppState, device: Device) -> list[str]:
         )
     step(1, "the library — and prune what this node no longer has, both services still running",
          lambda: build_pull_argv(device, config, app.settings))
-    step(2, "snapshot the upstream's catalog, without stopping it",
-         lambda: snapshot_argv(device, config, app.settings))
+    if device.catalog_file:
+        steps.append(
+            f"2. nothing to run there: the upstream keeps its catalog ready, without its "
+            f"readers, at {device.catalog_file}"
+        )
+    else:
+        step(2, "snapshot the upstream's catalog, without stopping it",
+             lambda: snapshot_argv(device, config, app.settings))
     if unit:
         steps.append(
             "3. stop this host's reader, if it is still running\n   "
@@ -484,7 +490,9 @@ def _pull_plan(app: AppState, device: Device) -> list[str]:
             "3. stop this host's reader\n   unavailable — no LIBNODES_LOCAL_SERVICE "
             "declared, so the catalog phase is skipped entirely"
         )
-    step(4, "swap the catalog in", lambda: build_catalog_argv(device, config, app.settings))
+    step(4, "fetch the catalog beside ours, refuse it if it is unsound or holds an "
+         "account, and only then swap it in",
+         lambda: build_catalog_argv(device, config, app.settings))
     if unit:
         steps.append(
             "5. start it again if step 3 stopped it, whatever happened between\n   "
@@ -495,8 +503,11 @@ def _pull_plan(app: AppState, device: Device) -> list[str]:
         steps.append(
             "5. start it again, whatever happened\n   unavailable — nothing was stopped"
         )
-    step(6, "remove the snapshot from the upstream",
-         lambda: cleanup_argv(device, config, app.settings))
+    if device.catalog_file:
+        steps.append("6. nothing to remove from the upstream")
+    else:
+        step(6, "remove the snapshot from the upstream",
+             lambda: cleanup_argv(device, config, app.settings))
     return steps
 
 
@@ -512,6 +523,9 @@ def _replicate_plan(app: AppState, device: Device, sources: list[str]) -> list[s
         return [f"unavailable — {exc}"]
 
     if catalog_rel(app.settings) is None or not Path(app.settings.catalog_db).exists():
+        return steps
+    if not device.sends_catalog:
+        steps.append("2. the catalog: none sent, the mirror keeps its own (send_catalog: false)")
         return steps
     if app.settings.local_service:
         steps.append(

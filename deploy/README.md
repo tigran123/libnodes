@@ -242,7 +242,7 @@ sets four of them (`LIBRARY_ROOT`, `STATE_DIR`, `CATALOG_DB`, `CONCURRENCY=3`) a
 | `LIBNODES_STATE_DIR` | `<project>/var` | index, jobs, manifests, logs, devices.yaml, probe.json |
 | `LIBNODES_CATALOG_DB` | `/Books/.data/db/lib.db` | read-only; optional |
 | `LIBNODES_CONCURRENCY` | `1` | simultaneous rsyncs; the pi5 unit sets `3` |
-| `LIBNODES_LOCAL_SERVICE` | *(empty)* | the systemd unit **on this host** paused while a Pull swaps `lib.db` in. Empty skips the catalog phase rather than overwriting a live WAL database under a running reader. The pi5 unit sets `urantia-library.service` — see §Pull |
+| `LIBNODES_LOCAL_SERVICE` | *(empty)* | the systemd unit **on this host** paused while a Pull swaps `lib.db` in. Empty skips the catalog phase rather than overwriting a live WAL database under a running reader. The pi5 unit sets `urantia-library.service`, which pi5 no longer runs: a unit inactive or absent means a swap without a stop — see §Pull |
 | `LIBNODES_PROBE_INTERVAL` | `10` | seconds between reachability sweeps |
 | `LIBNODES_PROBE_BACKOFF_MAX` | `300` | ceiling on the per-device backoff — in effect, how long a recovery can go unnoticed when nobody has a Devices page open |
 | `LIBNODES_PROBE_BACKOFF_WATCHED` | `30` | the same ceiling while a Devices page is polling |
@@ -295,10 +295,34 @@ derived from the password, so old sessions stop verifying. There is nothing to c
 ## Pull, and the one privilege LibNodes needs
 
 `sync_mode: upstream` (`var/devices.yaml`) makes a node a **pull source and never a push
-target**. sigmaai.au is the only one: it is the production library other admins upload to,
-so it is ahead of pi5 rather than behind it. Every writing action — Push Selected, Full
-Sync, Replicate, Adopt — refuses such a node at its route *and* in `jobs.build_argv`
-itself, so a code path nobody remembered cannot compose one.
+target**. There is one: since 2026-11-30 van, which keeps a mirror of the library and
+refreshes it from the production library itself, over the 2.5 Gbps link (`host: vanf`);
+until then sigmaai.au, the production library other admins upload to, which is now out of
+`devices.yaml`. Either is ahead of pi5 rather than behind it. Every writing action — Push
+Selected, Full Sync, Replicate, Adopt — refuses such a node at its route *and* in
+`jobs.build_argv` itself, so a code path nobody remembered cannot compose one.
+
+An upstream serves the public, so what it sends is not trusted with this host's own:
+
+- `config.PULL_BOUNDARY` is held back from every pull, and a device's `pull_excludes`
+  replaces only the preference beside it (`/Unsorted/`): the app's checkout, half-written
+  files, and everything of the upstream's readers — `/.data/db/` whole (the live
+  database, its backups, a lock), the avatars, what readers sent, the GeoIP file;
+- `--safe-links`: a link that is absolute or climbs out of the tree is not made;
+- the index admits a link only if it leads into this library's vault, so a link to a file
+  of this host's can be neither browsed nor pushed (`library._walk`);
+- the catalog lands beside ours and replaces it only if it is sound, has `books`, and
+  **holds no account** (`jobs.check_catalog`); refused, ours stays and the job says why.
+
+Two fields of an upstream's entry, both paths under its target:
+
+- `catalog_file: .data/db/catalog.db` — the upstream keeps a catalog without its readers
+  ready (the library's mirror job writes it): the pull fetches it and runs nothing there;
+- `pull_lock: .data/db/replica.lock` — the lock the upstream's own writer holds; the far
+  end's rsync runs under `flock -s -w 900` on it, so the tree never arrives half changed.
+
+And one of a mirror's: `send_catalog: false` keeps that mirror's own `lib.db` — files only
+— for the host where the library is developed.
 
 A Pull runs a preflight and six phases, and only the middle ones need anything special:
 
@@ -311,19 +335,23 @@ A Pull runs a preflight and six phases, and only the middle ones need anything s
    deletes what an `--exclude` matched), `--max-delete=$LIBNODES_PULL_MAX_DELETE` refuses a
    runaway — which is what a half-mounted upstream looks like — and the **Dry run lists
    every deletion** under the same cap;
-2. snapshot the upstream's catalog **while it keeps serving**, via
+2. nothing, where the upstream keeps its catalog ready (`catalog_file`). Otherwise
+   snapshot the upstream's catalog **while it keeps serving**, via
    `python3 -c 'sqlite3 … .backup …'` over ssh. `Connection.backup` reads a live WAL
    database without blocking its writer, which is why **production is never stopped**
    (measured against sigmaai.au's live catalog: 82 tables, 7,224 pages, 1.07 s);
 3. `systemctl stop urantia-library.service` — **on pi5 only**, and only if it is running
    at that moment (asked again: hours may have passed). A stopped unit is swapped under
    without a quiet window and left stopped;
-4. drop the snapshot in as `/Books/.data/db/lib.db`, stale `-wal`/`-shm` removed first;
+4. fetch the catalog as `/Books/.data/db/lib.db.pull-incoming`, check it (sound, `books`,
+   no account), and only then drop it in as `lib.db`, stale `-wal`/`-shm` removed first;
 5. `systemctl start` again, in a `finally`, if phase 3 stopped it. Abort cannot interrupt
    the `systemctl` calls: a killed `stop` client does not cancel the stop;
-6. remove the snapshot from the upstream.
+6. remove the snapshot from the upstream, where phase 2 took one.
 
-So pi5's own site is down for the seconds phases 3-5 take, and sigmaai.au never is.
+So a site of pi5's own would be down for the seconds phases 3-5 take, and the upstream
+never is. pi5 serves no site since 2026-11-29: the unit is inactive, and the swap is made
+without a stop.
 
 ### The polkit rule — install this, or the catalog phase cannot run
 

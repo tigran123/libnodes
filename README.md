@@ -100,13 +100,20 @@ that should go — and without the flag `/Books` here only ever grew: the stale 
 blob and its cover stayed for ever, and the Library view went on offering a retired book to
 every device in the fleet. It is bounded by three things rather than by a branch. The
 excludes protect themselves, because rsync does not delete what an `--exclude` matched, so
-`/Unsorted/`, `/urantia-library/` and the staging area are outside the prune without a
-second rule saying so. `--max-delete` (`LIBNODES_PULL_MAX_DELETE`, 1000) refuses a runaway,
+`/Unsorted/` and `config.PULL_BOUNDARY` — `/urantia-library/`, the half-written files, and
+what the upstream keeps of its readers — are outside the prune without a second rule
+saying so. `--max-delete` (`LIBNODES_PULL_MAX_DELETE`, 1000) refuses a runaway,
 which is what an upstream that is only half mounted looks like — an almost empty file list
 whose honest reading is "delete everything". And the Dry run lists every deletion, under
 the same `--max-delete`, so a prune too large to allow is refused before it is run.
 Measured against sigmaai.au on 2026-09-19, after four months of pulls: three objects —
 a symlink, its blob, its cover — and `Number of created files: 0`.
+
+An upstream serves the public, so a pull adds `--safe-links` (no link that is absolute or
+climbs out of the tree is made), and the index takes a link for a book only if it leads
+into this library's vault: a push dereferences, and a link to a file of this host's own
+would otherwise send that file to a device. The catalog that comes with a pull replaces
+this host's only if it holds no account (`jobs.check_catalog`).
 
 Those last four are why devices declare facts — `fs:` (vfat, exfat, ext4, …),
 `stores_times:` and `sync_mode:` — rather than a flag list: the filesystem, the mount and

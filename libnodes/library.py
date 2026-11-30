@@ -495,6 +495,11 @@ class LibraryIndex:
                         lambda rows: conn.executemany(insert_sql, rows),
                     )
                 enriched = _enrich(conn, self.settings.catalog_db)
+                if counters.foreign:
+                    log.warning(
+                        "library: %d links lead outside the vault and are not indexed: %s",
+                        counters.foreign, ", ".join(counters.foreign_examples),
+                    )
                 duration = time.time() - started
                 with conn:
                     conn.executemany(
@@ -506,6 +511,7 @@ class LibraryIndex:
                             ("total_bytes", str(counters.total_bytes)),
                             ("duration", f"{duration:.2f}"),
                             ("errors", str(counters.errors)),
+                            ("foreign", str(counters.foreign)),
                             ("enriched", str(enriched)),
                             ("root", str(self.root)),
                         ],
@@ -537,6 +543,9 @@ class _Counters:
         self.files = 0
         self.total_bytes = 0
         self.errors = 0
+        #: Links that lead anywhere but into the vault, left out of the index (`_walk`).
+        self.foreign = 0
+        self.foreign_examples: list[str] = []
 
 
 def blob_from_link(target: str) -> str | None:
@@ -557,6 +566,18 @@ def _blob_of(dir_entry: os.DirEntry) -> str | None:
     return blob_from_link(target)
 
 
+def _into_vault(path: str, vault: str) -> bool:
+    """Does the symlink at `path` lead to a blob in `vault`, by its own words? Lexical, as
+    the library itself reads its links (urantia-library's `replica.Mirror.vault_link`), so
+    a link that only reaches the vault through another link does not count."""
+    try:
+        target = os.readlink(path)
+    except OSError:
+        return False
+    resolved = os.path.normpath(os.path.join(os.path.dirname(path), target))
+    return os.path.dirname(resolved) == vault and bool(_BLOB_RE.match(os.path.basename(resolved)))
+
+
 def _walk(
     root: Path,
     counters: _Counters,
@@ -565,8 +586,14 @@ def _walk(
 ) -> None:
     """Walk the library, handing `flush` batches of index rows. Directory rows carry
     recursive `files`/`size` totals, so the depth-first recursion pushes rows through a
-    callback rather than yielding them."""
+    callback rather than yielding them.
+
+    A link is a book only if it leads into this library's vault. Any other link is left
+    out and counted (`foreign`): the tree arrives from an upstream that serves the public,
+    and a push's -L would otherwise send a device whatever file of this host's the link
+    names. Plain files are left alone -- what they hold came with them."""
     batch: list[tuple] = []
+    vault = os.path.join(os.path.abspath(root), ".data")
 
     def descend(abs_dir: Path, rel_dir: str, depth: int) -> tuple[int, int]:
         n_files = 0
@@ -602,6 +629,16 @@ def _walk(
                     n_files += sub_files
                     n_bytes += sub_bytes
                 else:
+                    try:
+                        is_link = item.is_symlink()
+                    except OSError:
+                        counters.errors += 1
+                        continue
+                    if is_link and not _into_vault(item.path, vault):
+                        counters.foreign += 1
+                        if len(counters.foreign_examples) < 5:
+                            counters.foreign_examples.append(rel)
+                        continue
                     try:
                         # follow_symlinks=True: size and mtime belong to the vault blob.
                         st = item.stat()

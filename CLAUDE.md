@@ -66,6 +66,27 @@ listed.
   their sources. `prune` is coerced off for non-`books` nodes. `tests/test_prune.py`.
 - **Every non-dry-run job retracts the manifest rows it pruned** (`JobRunner._debit`, from
   rsync's `deleting` lines). `test_prune.py::test_a_push_retracts_the_rows_it_pruned`.
+- **What a pull never takes is `config.PULL_BOUNDARY`, which a device's `pull_excludes`
+  cannot replace** (it replaces only `PULL_EXCLUDES`, the preference). `/.data/db/` is in
+  it whole: an upstream's backups hold its accounts. The upstream serves the public, so a
+  pull also has `--safe-links`. `test_upstream.py::test_the_boundary_holds_whatever_a_device_says`,
+  `::test_the_live_pass_skips_the_whole_database_directory`,
+  `::test_a_pull_makes_no_link_that_leaves_the_tree`.
+- **A pulled catalog replaces ours only through `check_catalog`**: it lands as
+  `lib.db.pull-incoming`, and an unsound one, one without `books`, or one holding an
+  account is refused, ours and its WAL left as they were. An upstream with `catalog_file`
+  is asked for that file and runs no snapshot; `pull_lock` is a `--rsync-path` quoted for
+  the far end's shell. `test_upstream.py::test_a_catalog_that_arrives_unfit_never_replaces_ours`,
+  `::test_a_pull_from_an_upstream_with_its_catalog_ready_runs_nothing_there`,
+  `::test_the_lock_is_held_on_the_far_end_as_one_shell_word`.
+- **The index admits a link only if it leads into this library's vault, by its own words**
+  (`library._into_vault`), and counts the rest as `foreign`: a push's -L would send a
+  device whatever file of this host's such a link names, and `_resolve` admits only indexed
+  paths. `test_library.py::test_a_link_that_leads_anywhere_but_the_vault_is_no_book`.
+- **`send_catalog: false` keeps a mirror's own `lib.db`** (`Device.sends_catalog`, read at
+  submit); `catalog_file`, `pull_lock` and `send_catalog` are *raised* on the wrong mode,
+  not coerced. `test_upstream.py::test_a_mirror_may_keep_its_own_catalog`,
+  `::test_each_new_field_is_refused_on_the_wrong_kind_of_node`.
 - **An `upstream` node is a pull source and never a destination.** `build_argv` raises for
   it, because `JobRunner.submit` composes every writing path including `retry`, and every
   writing route refuses it too. `test_upstream.py::test_build_argv_refuses_to_compose_any_push_to_an_upstream_node`,

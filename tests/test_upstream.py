@@ -31,11 +31,12 @@ from typing import Sequence
 
 import pytest
 
-from libnodes.config import PULL_EXCLUDES
+from libnodes.config import PULL_BOUNDARY, PULL_EXCLUDES
 from libnodes.jobs import (
     build_argv,
     build_catalog_argv,
     build_pull_argv,
+    check_catalog,
     cleanup_argv,
     mirror_sources,
     service_argv,
@@ -221,7 +222,7 @@ def test_the_excluded_trees_are_not_pruned(app, settings, library):
     settings.catalog_db = library / ".data" / "db" / "lib.db"
     argv = _pull(app, settings)
     assert "--delete" in argv
-    for pattern in PULL_EXCLUDES:
+    for pattern in (*PULL_BOUNDARY, *PULL_EXCLUDES):
         assert f"--exclude={pattern}" in argv, argv
     # And the catalog, which a prune must not reach either: it is swapped in by its own
     # phase, under a stopped reader.
@@ -302,30 +303,36 @@ def test_a_pull_withholds_the_app_tree_and_the_staging_area(app, settings):
 def test_the_vault_itself_is_pulled(app, settings):
     """The half that is easy to over-exclude.
 
-    PULL_EXCLUDES is not SKIP_TOPLEVEL and must not be collapsed into it: a pull *wants*
+    PULL_BOUNDARY is not SKIP_TOPLEVEL and must not be collapsed into it: a pull *wants*
     `.data/`, which is the vault every incoming symlink resolves into, and wants
     `Recommended/`, whose companion links cost a few hundred bytes with no -L to expand
-    them. Only two of the skiplist's nine names appear in the pull's.
+    them. What it holds back inside `.data/` it names one directory at a time.
     """
     argv = _pull(app, settings)
     assert "--exclude=/.data/" not in argv
+    assert "--exclude=/.data/covers/" not in argv
     assert not any(a == "--exclude=/Recommended/" for a in argv)
-    assert "/.data/staging/" in PULL_EXCLUDES and "/Recommended/" not in PULL_EXCLUDES
+    held = (*PULL_BOUNDARY, *PULL_EXCLUDES)
+    assert "/.data/staging/" in held and "/Recommended/" not in held
+    assert not any(p in ("/.data/", "/.data") for p in held)
 
 
-def test_the_live_pass_skips_only_the_catalog_files(app, settings, library):
-    """Named one by one, not as a directory.
+def test_the_live_pass_skips_the_whole_database_directory(app, settings, library):
+    """Wholesale since 2026-11-30, by name before.
 
-    Excluding `/.data/db/` wholesale would mean anything else that ever lives there is
-    never pulled at all, and the whole point of the phasing is to confine the quiet window
-    to exactly the file that needs one.
+    Named one by one, anything else living in `/.data/db/` was pulled, on the reasoning
+    that only the live file needs a quiet window. What else lives there is the upstream's
+    nightly backups of that database, accounts and all, and a mirror's lock; the catalog
+    this host wants comes in its own phase, checked. The catalog's own names stay as well,
+    so a host whose catalog lies elsewhere under the root is still covered.
     """
     settings.catalog_db = library / ".data" / "db" / "lib.db"
     argv = _pull(app, settings)
+    assert "--exclude=/.data/db/" in argv
     assert "--exclude=/.data/db/lib.db" in argv
     assert "--exclude=/.data/db/lib.db-wal" in argv
-    assert "--exclude=/.data/db/lib.db-shm" in argv
-    assert "--exclude=/.data/db/" not in argv
+    assert "--exclude=/.data/db/lib.db-pull-incoming" not in argv
+    assert "--exclude=/.data/db/lib.db.pull-incoming" in argv
 
 
 def test_the_catalog_leg_names_one_file_on_each_side(app, settings, library):
@@ -335,7 +342,7 @@ def test_the_catalog_leg_names_one_file_on_each_side(app, settings, library):
         _device(app, "source"), app.state.lib.devices.config, settings
     )
     assert argv[-2].endswith("/Books/.data/db/lib.db.pull-snapshot")
-    assert argv[-1] == str(settings.catalog_db)
+    assert argv[-1] == f"{settings.catalog_db}.pull-incoming", "beside ours, until checked"
     assert "-R" not in argv
 
 
@@ -639,6 +646,7 @@ def _recorder(
     exit_code: int = 0,
     emits: Sequence[str] = (),
     sleep: float = 0,
+    then: str = "",
 ) -> list[str]:
     """A stand-in command that appends its own name to the trace and exits as told.
 
@@ -658,6 +666,7 @@ def _recorder(
         f"echo {name} >> {trace}\n"
         f"{body}"
         + (f"sleep {sleep}\n" if sleep else "")
+        + (f"{then}\n" if then else "")
         + f"exit {exit_code}\n"
     )
     script.chmod(0o755)
@@ -677,6 +686,10 @@ def pull_rig(monkeypatch, app, settings, library, tmp_path, trace):
     settings.catalog_db.parent.mkdir(parents=True, exist_ok=True)
     settings.catalog_db.write_text("old catalog", encoding="utf-8")
     settings.local_service = "fake.service"
+    #: What the upstream's catalog is: a sound one without accounts, unless a test says not.
+    upstream_catalog = tmp_path / "upstream-catalog.db"
+    _catalog_file(upstream_catalog)
+    incoming = Path(f"{settings.catalog_db}.pull-incoming")
 
     codes = {"is-active": 0, "pull": 0, "snapshot": 0, "stop": 0, "catalog": 0,
              "start": 0, "cleanup": 0}
@@ -699,8 +712,9 @@ def pull_rig(monkeypatch, app, settings, library, tmp_path, trace):
                                       emits.get("snapshot", ())))
         monkeypatch.setattr(
             J, "build_catalog_argv",
-            lambda *a, **k: _recorder(tmp_path, trace, "catalog", codes["catalog"],
-                                      emits.get("catalog", ())))
+            lambda *a, **k: _recorder(
+                tmp_path, trace, "catalog", codes["catalog"], emits.get("catalog", ()),
+                then=f"cp {shlex.quote(str(upstream_catalog))} {shlex.quote(str(incoming))}"))
         monkeypatch.setattr(
             J, "cleanup_argv",
             lambda *a, **k: _recorder(tmp_path, trace, "cleanup", codes["cleanup"]))
@@ -722,7 +736,26 @@ def pull_rig(monkeypatch, app, settings, library, tmp_path, trace):
     rig = type("Rig", (), {})()
     rig.codes, rig.run, rig.steps, rig.settings = codes, run, steps, settings
     rig.emits, rig.slow = emits, slow
+    rig.upstream_catalog, rig.incoming = upstream_catalog, incoming
     return rig
+
+
+def _catalog_file(path: Path, *, accounts: int = 0) -> Path:
+    """A catalog as the library writes one: `books`, and `users` beside it."""
+    import sqlite3
+
+    path.unlink(missing_ok=True)
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        "CREATE TABLE books (id TEXT PRIMARY KEY, title TEXT, author TEXT);"
+        "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT);"
+        "INSERT INTO books VALUES ('" + "ab" * 32 + "', 'A Title', 'An Author');"
+    )
+    conn.executemany("INSERT INTO users(email) VALUES (?)",
+                     [(f"reader{i}@example.com",) for i in range(accounts)])
+    conn.commit()
+    conn.close()
+    return path
 
 
 #: A clean pull, command by command: the preflight's `is-active` and no-op `start`, the six
@@ -1185,3 +1218,168 @@ async def test_a_pull_ends_by_saying_the_index_caught_up(pull_rig, app):
     assert lines[-2] == "· reindexing the library"
     assert lines[-1].startswith("✓ library reindexed · ")
     assert job.state == "done"
+
+
+# ------------------------------------------- an upstream that serves the public --
+#
+# From 2026-11-30 the upstream is a mirror at home, refreshed by the library itself from the
+# main site: a host that serves the public. It keeps a catalog without its readers ready
+# for us, and a lock its own writer holds. Everything below is what changes when an
+# upstream is that, and what holds whatever an upstream is.
+
+
+def _declare(app, settings, device_id: str, *lines: str) -> None:
+    """Add `lines` to one device's entry and reload, as an edit of devices.yaml would."""
+    path = settings.resolved_devices_file
+    text = path.read_text(encoding="utf-8")
+    head = f"  - id: {device_id}\n"
+    start = text.index(head) + len(head)
+    extra = "".join(f"    {line}\n" for line in lines)
+    path.write_text(text[:start] + extra + text[start:], encoding="utf-8")
+    app.state.lib.devices.reload(force=True)
+    assert not app.state.lib.devices.issues, app.state.lib.devices.issues
+
+
+def test_the_boundary_holds_whatever_a_device_says(app, settings):
+    """A device's `pull_excludes` replaces the preference and never the boundary: narrowing
+    /Unsorted/ must not bring an upstream's readers along with it."""
+    _declare(app, settings, "source", 'pull_excludes: ["/Unsorted/Ubuntu26-Portable/"]')
+    argv = _pull(app, settings)
+    for pattern in PULL_BOUNDARY:
+        assert f"--exclude={pattern}" in argv, pattern
+    assert "--exclude=/Unsorted/Ubuntu26-Portable/" in argv
+    assert "--exclude=/Unsorted/" not in argv
+    for held in ("/.data/db/", "/.data/avatars/", "/.data/feedback_attachments/",
+                 "/.data/geoip/", "/.data/.replica/", "/.claude/", "/CLAUDE.md"):
+        assert held in PULL_BOUNDARY, held
+
+
+def test_a_pull_makes_no_link_that_leaves_the_tree(app, settings):
+    assert "--safe-links" in _pull(app, settings)
+
+
+def test_the_lock_is_held_on_the_far_end_as_one_shell_word(app, settings):
+    """rsync hands --rsync-path to the remote shell, which splits it: quoted for one."""
+    assert not any(a.startswith("--rsync-path") for a in _pull(app, settings))
+    _declare(app, settings, "source", "pull_lock: .data/db/replica.lock")
+    argv = _pull(app, settings)
+    [path] = [a for a in argv if a.startswith("--rsync-path=")]
+    assert shlex.split(path.removeprefix("--rsync-path=")) == [
+        "flock", "-s", "-w", "900", "/Books/.data/db/replica.lock", "rsync"]
+    assert argv.index(path) < argv.index("-e"), "an option, before the transport and paths"
+    spaced = _device(app, "source").model_copy(update={"target": "/My Books"})
+    argv = build_pull_argv(spaced, app.state.lib.devices.config, settings)
+    [path] = [a for a in argv if a.startswith("--rsync-path=")]
+    assert shlex.split(path.removeprefix("--rsync-path="))[4] == "/My Books/.data/db/replica.lock"
+
+
+def test_a_lock_or_catalog_path_never_leaves_the_target(app, settings):
+    from libnodes.models import Device
+
+    base = dict(id="u", name="U", host="h", target="/Books", sync_mode="upstream")
+    for bad in ("/etc/passwd", "../x", ".data/../../x", "", ".data//db", "./x"):
+        for field in ("catalog_file", "pull_lock"):
+            with pytest.raises(ValueError):
+                Device(**base, **{field: bad})
+    Device(**base, catalog_file=".data/db/catalog.db", pull_lock=".data/db/replica.lock")
+
+
+def test_each_new_field_is_refused_on_the_wrong_kind_of_node(app, settings):
+    """Raised, not coerced: a `send_catalog: false` that does nothing would be read as the
+    protection it names."""
+    from libnodes.models import Device
+
+    base = dict(id="d", name="D", host="h", target="/Books")
+    for mode in ("books", "mirror"):
+        with pytest.raises(ValueError, match="for an upstream"):
+            Device(**base, sync_mode=mode, catalog_file=".data/db/catalog.db")
+        with pytest.raises(ValueError, match="for an upstream"):
+            Device(**base, sync_mode=mode, pull_lock=".data/db/replica.lock")
+    for mode in ("books", "upstream"):
+        with pytest.raises(ValueError, match="for a mirror"):
+            Device(**base, sync_mode=mode, send_catalog=False)
+    assert Device(**base, sync_mode="mirror").sends_catalog is True
+    assert Device(**base, sync_mode="mirror", send_catalog=False).sends_catalog is False
+    assert Device(**base, sync_mode="books").sends_catalog is False
+
+
+def test_a_ready_catalog_is_fetched_by_its_own_path(app, settings, library):
+    settings.catalog_db = library / ".data" / "db" / "lib.db"
+    _declare(app, settings, "source", "catalog_file: .data/db/catalog.db")
+    argv = build_catalog_argv(_device(app, "source"), app.state.lib.devices.config, settings)
+    assert argv[-2] == "tigran@127.0.0.1:/Books/.data/db/catalog.db"
+    assert argv[-1] == f"{settings.catalog_db}.pull-incoming"
+
+
+async def test_a_pull_from_an_upstream_with_its_catalog_ready_runs_nothing_there(
+    pull_rig, app, settings
+):
+    """No snapshot written on the upstream and none to remove: the two rsyncs are the
+    whole of what reaches it."""
+    _declare(app, settings, "source", "catalog_file: .data/db/catalog.db")
+    job = await pull_rig.run()
+    assert pull_rig.steps() == ["is-active", "start", "pull", "is-active", "stop", "catalog",
+                                "start"]
+    assert job.state == "done" and not job.catalog_warning
+    import sqlite3
+
+    conn = sqlite3.connect(settings.catalog_db)
+    assert conn.execute("SELECT title FROM books").fetchall() == [("A Title",)]
+    assert not pull_rig.incoming.exists()
+
+
+@pytest.mark.parametrize("what", ["accounts", "garbage", "no books", "nothing"])
+async def test_a_catalog_that_arrives_unfit_never_replaces_ours(pull_rig, what):
+    """Ours stays, its write-ahead log with it, and the reader is started again."""
+    import sqlite3
+
+    if what == "accounts":
+        _catalog_file(pull_rig.upstream_catalog, accounts=2)
+    elif what == "garbage":
+        pull_rig.upstream_catalog.write_bytes(b"SQLite format 3\x00" + b"\xff" * 4000)
+    elif what == "no books":
+        pull_rig.upstream_catalog.unlink()
+        sqlite3.connect(pull_rig.upstream_catalog).executescript("CREATE TABLE users (id);")
+    else:
+        pull_rig.upstream_catalog.unlink()
+    wal = Path(f"{pull_rig.settings.catalog_db}-wal")
+    wal.write_text("ours", encoding="utf-8")
+
+    job = await pull_rig.run()
+    assert job.state == "done", "the books did arrive"
+    assert "refused" in job.catalog_warning
+    if what == "accounts":
+        assert "accounts" in job.catalog_warning
+    assert pull_rig.settings.catalog_db.read_text(encoding="utf-8") == "old catalog"
+    assert wal.read_text(encoding="utf-8") == "ours"
+    assert pull_rig.steps()[-2:] == ["start", "cleanup"]
+    assert not pull_rig.incoming.exists()
+
+
+def test_the_check_opens_nothing_beside_what_it_reads(tmp_path):
+    """Read-only and immutable: no -wal or -shm is made beside a file just received."""
+    path = _catalog_file(tmp_path / "c.db")
+    assert check_catalog(path) is None
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["c.db"]
+    assert "accounts" in check_catalog(_catalog_file(tmp_path / "d.db", accounts=1))
+    assert check_catalog(tmp_path / "absent.db") is not None
+
+
+def test_a_mirror_may_keep_its_own_catalog(app, settings, library):
+    """The host where the library is developed keeps its accounts: files only."""
+    lib = app.state.lib
+    mirror = _device(app, "thinkpad")
+    assert lib.jobs.submit(mirror, mirror_sources(settings)).catalog is True
+    _declare(app, settings, "thinkpad", "send_catalog: false")
+    assert lib.jobs.submit(_device(app, "thinkpad"), mirror_sources(settings)).catalog is False
+
+
+async def test_the_pull_dialog_says_what_a_ready_catalog_changes(client, app, settings, library):
+    settings.catalog_db = library / ".data" / "db" / "lib.db"
+    _declare(app, settings, "source", "catalog_file: .data/db/catalog.db",
+             "pull_lock: .data/db/replica.lock")
+    body = (await client.get("/device/source/menu")).text
+    assert "keeps its catalog ready" in body
+    assert "nothing to remove from the upstream" in body
+    assert "flock" in body and "pull-incoming" in body
+    assert "python3 -c" not in body and "rm -f" not in body, "no command run on the upstream"

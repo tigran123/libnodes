@@ -270,7 +270,19 @@ class Device(BaseModel):
     excludes: list[str] | None = None
     #: What a pull from this node holds back; absent means config.PULL_EXCLUDES, where each
     #: entry's reason is. Not merged with `excludes`, which ride on pushes to a device.
+    #: config.PULL_BOUNDARY is held back as well, whatever this says.
     pull_excludes: list[str] | None = None
+    #: An upstream's catalog kept ready for us, under its target: a file its own writer
+    #: makes without the readers in it. A pull fetches it and runs no snapshot there. Absent:
+    #: the pull snapshots the upstream's live catalog (`jobs.snapshot_argv`).
+    catalog_file: str | None = None
+    #: A lock file under an upstream's target that its own writer holds while it changes the
+    #: tree. The pull's far end holds it shared (`flock -s`), so it never reads a tree half
+    #: changed; the writer, finding it held, waits for its next turn.
+    pull_lock: str | None = None
+    #: May a Replicate send this mirror our catalog? Absent means yes. `false` keeps the
+    #: mirror's own `lib.db`, accounts and all -- the host where the library is developed.
+    send_catalog: Bool | None = None
 
     @field_validator("id")
     @classmethod
@@ -323,6 +335,31 @@ class Device(BaseModel):
             object.__setattr__(self, "prune", False)
         return self
 
+    @field_validator("catalog_file", "pull_lock")
+    @classmethod
+    def _inside_the_target(cls, v: str | None) -> str | None:
+        """A path under the node's target, as the far end's shell will be given it: relative,
+        and never climbing out."""
+        if v is None:
+            return v
+        parts = v.split("/")
+        if not v or v.startswith("/") or ".." in parts or "" in parts or "." in parts:
+            raise ValueError("a path under the target, like .data/db/catalog.db")
+        return v
+
+    @model_validator(mode="after")
+    def _each_field_on_its_own_kind_of_node(self) -> "Device":
+        """Raised rather than coerced: each of these names a file on one kind of node, and a
+        silent no-op would be read as protection. A hot-reload keeps the last good config
+        serving and names the line in the Devices chip."""
+        if self.sync_mode != "upstream":
+            for name in ("catalog_file", "pull_lock"):
+                if getattr(self, name) is not None:
+                    raise ValueError(f"{name} is for an upstream node")
+        if self.sync_mode != "mirror" and self.send_catalog is not None:
+            raise ValueError("send_catalog is for a mirror node")
+        return self
+
     @field_validator("fs", mode="before")
     @classmethod
     def _normalise_fs(cls, v: Any) -> Any:
@@ -373,6 +410,11 @@ class Device(BaseModel):
         (`cas_tree`) or "not a reader" (`is_selectable`): that is how /replicate would come
         back pointed at an upstream."""
         return self.sync_mode == "mirror"
+
+    @property
+    def sends_catalog(self) -> bool:
+        """A mirror that takes our catalog with the files: all but those that say not."""
+        return self.is_mirror and self.send_catalog is not False
 
     @property
     def is_upstream(self) -> bool:

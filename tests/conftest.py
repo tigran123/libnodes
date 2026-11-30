@@ -47,7 +47,7 @@ def library(tmp_path: Path) -> Path:
     (data / "covers" / "x.jpg").write_bytes(b"jpg")
 
     # A dangling link: the walk must survive it rather than abort.
-    (root / "Science" / "missing.pdf").symlink_to("../.data/deadbeef")
+    (root / "Science" / "missing.pdf").symlink_to("../.data/" + "deadbeef" * 4)
 
     return root
 

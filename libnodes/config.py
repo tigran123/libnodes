@@ -50,15 +50,38 @@ SKIP_TOPLEVEL = frozenset(
 # Anchored, because the transfer root is the library root. rsync never deletes what an
 # exclude matched, so these also survive the pull's --delete.
 #
-#   /urantia-library/  This host's own instance: its secrets.env holds per-host URLs, and
-#                      pulling production's would point pi5's site at production.
-#   /Unsorted/         55 GB of OS images on sigmaai.au (2026-09-14). The one preference
-#                      rather than a boundary; narrow it in devices.yaml if books land there.
-#   /.data/staging/    Half-written uploads: a torn blob would not hash to its own name.
+# Two lists. PULL_BOUNDARY is held back from every pull, and a device's `pull_excludes`
+# cannot replace it: an upstream is a host that serves the public, and what it keeps of
+# its readers is not this host's to hold.
 #
-# The catalog files come across in their own phase, under a quiet window; see
-# `jobs._catalog_excludes`.
-PULL_EXCLUDES = ("/urantia-library/", "/Unsorted/", "/.data/staging/")
+#   /urantia-library/  This host's own instance: its secrets.env holds per-host URLs, and
+#                      pulling the upstream's would point this host's site at it.
+#   /.data/staging/    Half-written uploads: a torn blob would not hash to its own name.
+#   /.data/.replica/   A mirror's half-fetched files, the same hazard by another name.
+#   /.data/db/         The live database, its backups and a mirror's lock: accounts,
+#                      sessions, addresses. The catalog comes in its own phase, without
+#                      them (`jobs._run_pull`, `jobs.check_catalog`).
+#   /.data/avatars/    Readers' pictures.
+#   /.data/feedback_attachments/  What readers sent the admins.
+#   /.data/geoip/      A licensed address database, of use only to a host that serves.
+#   /.claude/, /CLAUDE.md, /GEMINI.md  Tools kept beside the library, not the library.
+#
+# PULL_EXCLUDES is the preference a device may narrow in devices.yaml:
+#
+#   /Unsorted/         55 GB of OS images on the first upstream (2026-09-14).
+PULL_BOUNDARY = (
+    "/urantia-library/",
+    "/.data/staging/",
+    "/.data/.replica/",
+    "/.data/db/",
+    "/.data/avatars/",
+    "/.data/feedback_attachments/",
+    "/.data/geoip/",
+    "/.claude/",
+    "/CLAUDE.md",
+    "/GEMINI.md",
+)
+PULL_EXCLUDES = ("/Unsorted/",)
 
 
 class Settings(BaseSettings):
@@ -317,8 +340,16 @@ devices:
     target: /Books
     fs: ext4
     sync_mode: upstream
-    # Optional. Defaults to config.PULL_EXCLUDES; override to narrow one of them.
-    # pull_excludes: ["/urantia-library/", "/Unsorted/Ubuntu26-Portable/", "/.data/staging/"]
+    # Optional. Defaults to config.PULL_EXCLUDES; override to narrow it. PULL_BOUNDARY is
+    # held back whatever this says.
+    # pull_excludes: ["/Unsorted/Ubuntu26-Portable/"]
+    # Optional. The upstream keeps a catalog without its readers ready at this path, under
+    # its target: the pull fetches it and runs nothing there. Without it, a Pull snapshots
+    # the upstream's live catalog, which must then hold no account to be taken.
+    # catalog_file: .data/db/catalog.db
+    # Optional. A lock its own writer takes: the pull's far end holds it shared while it
+    # reads, so the tree never arrives half changed.
+    # pull_lock: .data/db/replica.lock
 """
 
 
@@ -395,6 +426,8 @@ def reset_caches() -> None:
 
 __all__ = [
     "PROJECT_ROOT",
+    "PULL_BOUNDARY",
+    "PULL_EXCLUDES",
     "SKIP_TOPLEVEL",
     "Settings",
     "DevicesStore",
