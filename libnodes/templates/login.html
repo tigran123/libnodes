@@ -58,6 +58,10 @@
     </div>
 
     <input type="hidden" name="next" value="{{ next }}">
+
+    {% if guest_home %}
+    <a class="login-guest" href="{{ guest_home }}">Browse the library without signing in</a>
+    {% endif %}
   </form>
 </main>
 

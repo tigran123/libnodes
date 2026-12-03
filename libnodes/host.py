@@ -126,7 +126,8 @@ class _Sampler:
 
         try:
             load = os.getloadavg()
-        except OSError:
+        except (OSError, AttributeError):
+            # AttributeError: Android's libc has no getloadavg, so Python there has none.
             load = None
 
         disk_used = disk_total = None

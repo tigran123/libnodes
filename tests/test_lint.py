@@ -22,3 +22,15 @@ def test_ruff_finds_nothing():
         text=True,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_the_android_scripts_parse():
+    """`deploy/android/` runs on a phone, where nothing reads it before it is needed: a
+    stray quote there is found by whoever is standing in a field with a hotspot on."""
+    for name in ("libnodes", "push.sh"):
+        result = subprocess.run(
+            ["bash", "-n", str(ROOT / "deploy" / "android" / name)],
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, name + ": " + result.stderr

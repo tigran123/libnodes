@@ -5,7 +5,8 @@ devices over `ssh` + `rsync`. FastAPI + Jinja2 + HTMX, no build step, no client 
 
 `README.md` says what it is and *why* it works this way (the CAS library, the rsync flags,
 the layout). `deploy/README.md` covers pi5: systemd, nginx, the password, every environment
-variable. This file is how to work in the tree, and the index of invariants that fail
+variable; `deploy/android/README.md` covers the catalogue on a phone or tablet under
+Termux. This file is how to work in the tree, and the index of invariants that fail
 silently. Each invariant names where it is enforced and the test that pins it; the *why*,
 with its measurement, lives once, in the docstring or comment at that code. Read it there.
 
@@ -15,7 +16,7 @@ You are working **on pi5**, in the tree the service runs from. Edit, restart, lo
 
 ```bash
 uv pip sync requirements-dev.txt        # uv, not pip. ~/.local/bin/uv is the one PATH picks
-uv run pytest                           # ~730 tests, ~30 s on pi5, no network
+uv run pytest                           # ~880 tests, ~35 s on pi5, no network
 uv run pytest tests/test_jobs.py::test_name -x
 uv run ruff check .                     # lint (ruff.toml); tests/test_lint.py runs it too
 sudo systemctl restart libnodes         # ~1 s, no password (/etc/sudoers.d/libnodes). stop/start
@@ -137,6 +138,13 @@ listed.
   unbrowsable *and* unpushable, since `_resolve` admits only indexed paths — and in
   `full_sync_sources`. `mirror_sources` ignores it on purpose. `PULL_EXCLUDES` is a
   different list for a different question. `test_sync_mode.py::test_the_vault_is_still_hidden_from_browsing`.
+- **A `*.sdr/` folder is never indexed, at any depth** (`config.SIDECAR_DIR_SUFFIX`, in
+  `library._walk`): KOReader's reading positions and notes, which on a reader's own tree
+  sit among the books and at clearance 100 were offered to a guest. Not indexed is not
+  browsed, found or served; it is *not* "not pushed" — rsync meets one inside any folder
+  it sends, and a device's `excludes` is still what holds it back.
+  `test_library.py::test_a_readers_sidecar_folder_is_no_part_of_the_library`,
+  `test_guest.py::test_a_readers_sidecar_folder_is_offered_to_no_guest`.
 - **Do not add `-h` or `%i`**, or promote `--modify-window` to `BASE_FLAGS`, or answer a FAT
   re-send with `-W` or `--size-only`. Each was measured and rejected; the reasons sit beside
   `BASE_FLAGS`, `OUT_FORMAT` and in `build_argv`.
@@ -279,15 +287,81 @@ listed.
 - **Auth is off whenever `LIBNODES_PASSWORD` is unset** — fail-open, warned at startup. The
   password is `SecretStr` because `settings` is in every template context. The LAN is not a
   trust boundary; the password is the whole guard. `test_auth.py::test_no_password_means_no_lock`.
+  The one exception is a host with `LIBNODES_GUEST` on, which closes instead (below).
 - **An unauthenticated fragment gets 401 + `HX-Redirect` and an empty body**, never a page.
   `/static` and `/healthz` are open (`auth.OPEN_PATHS`).
+
+### Guest catalogue
+
+`/books` (a page), `/opds` (feeds) and `/books/get/<path>` (the file): the library for a
+device nobody registered. `routes/guest.py`, `opds.py`, `templates/guest.html`.
+
+- **Open only by setting, and only to GET and HEAD.** `LIBNODES_GUEST` is off by default.
+  On, `AuthMiddleware` passes `auth.GUEST_PATHS` — exact paths and their own subtrees —
+  without the cookie, behind HTTP Basic if `LIBNODES_GUEST_PASSWORD` is set. That password
+  opens nothing else and may not equal the main one. `tests/test_auth.py`
+  `::test_the_guest_paths_are_closed_until_a_host_opens_them`,
+  `::test_a_guest_reaches_the_catalogue_and_nothing_else`,
+  `::test_only_a_read_is_let_through_the_guest_door`,
+  `::test_the_guest_password_opens_nothing_of_the_fleet`,
+  `test_guest.py::test_every_route_a_guest_can_reach_only_reads`.
+- **Guest on with no `LIBNODES_PASSWORD` closes the fleet (403)** rather than failing open:
+  `auth._fleet_closed`. `test_auth.py::test_guest_with_no_main_password_closes_the_fleet`.
+- **Clearance fails closed, on every way to a book.** A guest gets what the catalogue rates
+  at or below `LIBNODES_GUEST_CLEARANCE` (default 0). No catalogue row, no `clearance`
+  column or no blob is `library.UNCLEARED`, never public. A folder carries the lowest
+  clearance beneath it (`_roll_up`), and one a guest may not see answers the same 404 as one
+  that does not exist. A reclassified book changes at the next reindex. `tests/test_guest.py`
+  `::test_a_book_above_the_ceiling_is_in_no_listing_search_or_download`,
+  `::test_a_folder_a_guest_may_not_see_is_a_folder_that_is_not_there`,
+  `::test_a_book_the_catalogue_does_not_know_is_not_cleared`.
+- **A download is admitted again when it is served** (`LibraryIndex.servable`): an indexed
+  path, through folders none of which has become a link, whose own link still leads into
+  the vault *and* to the blob the index recorded; the vault path is what is opened. Guest
+  handlers never call `index.require()` — its `PathError` is answered with a fragment of
+  the fleet's UI. `::test_a_link_that_changed_since_the_walk_serves_nothing`,
+  `::test_a_folder_that_became_a_link_leads_a_download_nowhere`,
+  `::test_what_is_not_a_book_in_the_index_is_not_found`.
+- **A book is an attachment, never a page** (`routes/guest._disposition`, and `nosniff`):
+  some are HTML and would run on this origin. The header names the file twice, and the
+  quoted `filename="…"` is the one KOReader's "Use server filenames" reads; it holds raw
+  UTF-8 and never a quote, a backslash or a control character.
+  `::test_an_html_book_is_handed_over_and_never_rendered`,
+  `::test_a_download_names_its_file_the_way_koreader_reads_it`,
+  `::test_a_name_cannot_end_its_own_header`.
+- **An OPDS book's `<title>` is its filename less the last suffix, and its `<author>` is
+  its format and size** (`opds._book`): KOReader's list draws those two fields and nothing
+  else of an entry. The catalogue's title and author go in `<content>`, never in either:
+  KOReader also saves a download as `author - title.ext`. Text passes `opds.clean` (one
+  ESC makes a feed no parser reads), hrefs are percent-encoded, and neither document
+  carries a namespace prefix (`opds._document`).
+  `::test_a_book_is_titled_by_its_filename_and_says_its_kind_and_size`,
+  `::test_a_title_xml_cannot_hold_does_not_take_its_folder_with_it`,
+  `::test_a_books_address_survives_the_characters_a_url_gives_meaning_to`,
+  `::test_the_search_description_is_one_koreader_can_read`.
+- **Every OPDS route answers HEAD and carries `Last-Modified`** (`routes/guest._feed`):
+  released KOReader asks HEAD before every GET and keeps a feed under that date, so the
+  date moves with the index and with a restart, or a reader shows a stale folder.
+  `::test_a_reader_that_asks_before_it_fetches_is_answered`,
+  `::test_a_feed_is_as_new_as_the_index_or_this_start`.
+- **The guest page takes no `base_context`, extends no `base.html` and loads no script.**
+  `::test_the_guest_page_shows_books_and_nothing_of_the_fleet`,
+  `::test_the_guest_page_needs_no_script`.
+- **Guest search reads `fold`** — name, title and author, COALESCEd, NFC and casefolded at
+  build — through `LibraryIndex.search`. `children()` stays one level.
+  `test_library.py::test_search_is_every_word_in_name_title_or_author_whatever_the_case`.
+- **Change the `entries` schema and bump `library.SCHEMA_VERSION`.** A file at another
+  version reads as no index, and `AppState.start` rebuilds it before the jobs start.
+  `test_library.py::test_an_index_built_to_another_schema_is_no_index`,
+  `::test_an_unreadable_index_is_rebuilt_before_the_jobs_start`.
 
 ## Conventions
 
 - Shared state hangs off `request.app.state.lib` (`AppState`); reach it with
   `deps.state(request)` and build context with `deps.base_context(request, active)`.
-- One route module per view under `libnodes/routes/`. A page extends `base.html`; everything
-  else returns a bare fragment.
+- One route module per view under `libnodes/routes/`. A page extends `base.html` (the login
+  and guest pages, which must show no fleet, are their own shells); everything else returns
+  a bare fragment.
 - New settings go on `Settings` (`config.py`), which makes them `LIBNODES_` variables; add
   them to the table in `deploy/README.md` at the same time.
 - Formatting belongs in the Jinja filters in `templating.py`, not in handlers or templates.

@@ -1,0 +1,92 @@
+<!doctype html>
+{# The guest catalogue's one page (routes/guest.py). Like login.html it does not extend
+   base.html, whose context would show a visitor the fleet. No script and no htmx: links
+   and one GET form, so the browser of a friend's old phone can use it. #}
+<html lang="en"{% if theme == 'light' %} data-theme="light"{% endif %}>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% if q %}{{ q }} · {% elif path %}{{ crumbs[-1].name }} · {% endif %}Library</title>
+<link rel="stylesheet" href="{{ asset('fonts.css') }}">
+<link rel="stylesheet" href="{{ asset('app.css') }}">
+<link rel="icon" href="{{ asset('icon.svg') }}" type="image/svg+xml">
+</head>
+<body>
+
+<main class="guest">
+  {# No way into the fleet from here, not even a link to its login: a visitor took
+     "Sign in" for something asked of them. The owner types /login. #}
+  <header class="guest-head">
+    <a class="guest-brand" href="{{ home }}">
+      {% include "brand_mark.html" %}
+      <span>Library</span>
+    </a>
+  </header>
+
+  <form class="guest-search" method="get" action="{{ home }}" role="search">
+    {# Carried so that leaving the results returns to this folder; a search is library-wide. #}
+    {% if path %}<input type="hidden" name="p" value="{{ path }}">{% endif %}
+    <div class="field">
+      <input type="search" name="q" value="{{ q }}" placeholder="Name, title or author"
+             aria-label="Search the library" autocomplete="off">
+    </div>
+    <button class="btn btn-primary" type="submit">Search</button>
+  </form>
+
+  {% if q %}
+  <p class="guest-where">
+    Everything matching <b>{{ q }}</b>{% if page > 1 %}, page {{ page }}{% endif %}
+    · <a href="{{ back_href }}">back to {{ crumbs[-1].name if path else "the library" }}</a>
+  </p>
+  {% else %}
+  <nav class="guest-where" aria-label="Folder">
+    {% if path %}<a href="{{ home }}">Library</a>{% else %}<b>Library</b>{% endif %}
+    {%- for crumb in crumbs %}
+    <span class="sep">/</span>
+    {% if loop.last %}<b>{{ crumb.name }}</b>{% else %}<a href="{{ crumb.href }}">{{ crumb.name }}</a>{% endif %}
+    {%- endfor %}
+  </nav>
+  {% endif %}
+
+  {% if rows %}
+  <ul class="guest-list">
+    {% for row in rows %}
+    <li>
+      {% if row.is_dir %}
+      <a class="guest-name is-dir" href="{{ row.href }}">{{ row.name }}/</a>
+      {% else %}
+      <a class="guest-name" href="{{ row.href }}">{{ row.name }}</a>
+      <span class="guest-meta">
+        {{- row.kind }} · {{ row.size | hsize }}
+        {%- if row.title %} · {{ row.title }}{% endif %}
+        {%- if row.author %} — {{ row.author }}{% endif -%}
+      </span>
+      {% endif %}
+      {% if row.where %}
+      <a class="guest-meta guest-in" href="{{ row.where_href }}">in {{ row.where }}</a>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% elif not ready %}
+  <p class="guest-empty">The library is still being indexed. Try again in a minute.</p>
+  {% elif q %}
+  <p class="guest-empty">Nothing matches.</p>
+  {% else %}
+  <p class="guest-empty">Nothing here.</p>
+  {% endif %}
+
+  {% if next_href %}
+  <p class="guest-more"><a class="btn" href="{{ next_href }}">More results</a></p>
+  {% endif %}
+
+  <footer class="guest-foot">
+    Reading on an e-reader? In KOReader, or any app that reads OPDS catalogues, add
+    <span class="guest-url">{{ opds_url }}</span>
+    {# Without it KOReader saves `PDF · 3.5 MB - Name.pdf`: see opds._book. #}
+    and in KOReader tick “Use server filenames”, so that a book keeps its name.
+  </footer>
+</main>
+
+</body>
+</html>

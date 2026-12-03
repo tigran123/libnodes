@@ -11,7 +11,7 @@ import threading
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import SecretStr
+from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .models import DevicesFile, ValidationIssue, parse_devices
@@ -43,6 +43,16 @@ SKIP_TOPLEVEL = frozenset(
         "exclude.txt",
     }
 )
+
+
+# The folder KOReader keeps beside a book it has opened: `<book>.sdr/`, holding the
+# reading position, highlights and notes of whoever read it on that device. No part of
+# the library at any depth, so the index walk leaves it out, and with it every view,
+# every search and the guest catalogue, which serves only what the index holds. pi5's
+# /Books has none; a reader's own tree does (seven on the Tab S4, 2026-12-03, each
+# offered to a guest as a folder). A push of the folder around one still meets it on
+# disk: that is what a device's `excludes: ["*.sdr/"]` is for.
+SIDECAR_DIR_SUFFIX = ".sdr"
 
 
 # What a *pull* holds back: a different question from SKIP_TOPLEVEL's, so do not merge
@@ -144,6 +154,28 @@ class Settings(BaseSettings):
     password: SecretStr = SecretStr("")
     #: How long "stay signed in" lasts: once per browser, not once per visit.
     session_days: float = 30.0
+
+    # --- the guest catalogue ----------------------------------------------------
+    #: Serve /books and /opds, read-only, to whoever can reach the port (`auth.is_guest`).
+    #: Off by default: the library is then behind the password like everything else.
+    guest: bool = False
+    #: Asked of a guest as HTTP Basic, which a browser and an e-reader's OPDS client both
+    #: speak. Empty means none is asked.
+    guest_password: SecretStr = SecretStr("")
+    #: The highest catalogue `clearance` a guest is shown. 0 is what urantia-library gives
+    #: the public; 100 (`library.UNCLEARED`) is its default for a book nobody has
+    #: classified, so 100 here shares everything this host indexes.
+    guest_clearance: int = 0
+
+    @model_validator(mode="after")
+    def _guest_password_is_its_own(self) -> "Settings":
+        """Handed to guests, the main password would open /login."""
+        guest = self.guest_password.get_secret_value()
+        if guest and guest == self.password.get_secret_value():
+            raise ValueError(
+                "LIBNODES_GUEST_PASSWORD must differ from LIBNODES_PASSWORD"
+            )
+        return self
 
     @property
     def auth_enabled(self) -> bool:
@@ -428,6 +460,7 @@ __all__ = [
     "PROJECT_ROOT",
     "PULL_BOUNDARY",
     "PULL_EXCLUDES",
+    "SIDECAR_DIR_SUFFIX",
     "SKIP_TOPLEVEL",
     "Settings",
     "DevicesStore",

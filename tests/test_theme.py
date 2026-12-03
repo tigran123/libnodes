@@ -163,13 +163,17 @@ def test_btn_default_does_not_wear_the_hover_background():
     assert "border-color" in block          # still distinguishable from a plain .btn
 
 
-async def test_defaults_to_dark(client):
+async def test_defaults_to_light(client):
+    """The owner's choice (2026-12-03), and it is more than a preference: a guest page
+    has no toggle, so the default is the only theme a visitor is ever shown."""
     r = await client.get("/devices")
+    assert 'data-theme="light"' in r.text
+
+
+async def test_the_chosen_theme_is_rendered_server_side(client):
+    """Server-stamped rather than JS-applied, so there is no flash of the other first."""
+    r = await client.get("/devices", cookies={"libnodes_theme": "dark"})
     assert 'data-theme="light"' not in r.text
-
-
-async def test_light_cookie_is_rendered_server_side(client):
-    """Server-stamped rather than JS-applied, so there is no flash of dark first."""
     r = await client.get("/devices", cookies={"libnodes_theme": "light"})
     assert 'data-theme="light"' in r.text
 
@@ -317,7 +321,7 @@ def test_the_selection_bar_stays_on_screen():
 async def test_both_theme_icons_are_always_in_the_dom(client):
     """CSS picks between them, so both ship on every page and in either theme. If only
     the current one were rendered the client toggle would have nothing to switch to."""
-    for cookie in ({}, {"libnodes_theme": "light"}):
+    for cookie in ({}, {"libnodes_theme": "dark"}):
         r = await client.get("/devices", cookies=cookie)
         assert 'class="theme-moon"' in r.text and 'class="theme-sun"' in r.text
         # And no character the tablet would have to find a font for reaches it.
@@ -325,9 +329,9 @@ async def test_both_theme_icons_are_always_in_the_dom(client):
             assert glyph not in r.text, glyph
 
 
-async def test_unknown_cookie_value_falls_back_to_dark(client):
+async def test_unknown_cookie_value_falls_back_to_light(client):
     r = await client.get("/devices", cookies={"libnodes_theme": "banana"})
-    assert 'data-theme="light"' not in r.text
+    assert 'data-theme="light"' in r.text
 
 
 # ---------------------------------------------------------------- held jobs --
@@ -481,7 +485,7 @@ def test_the_mark_is_literally_the_same_file_as_the_favicon():
     assert "asset('icon.svg')" in mark
     assert "<svg" not in mark, "the drawing is back in the template; it belongs in the file"
 
-    for page in ("base.html", "login.html"):
+    for page in ("base.html", "login.html", "guest.html"):
         text = (root / "templates" / page).read_text()
         assert '{% include "brand_mark.html" %}' in text, page
         assert "asset('icon.svg')" in text, page      # the favicon link

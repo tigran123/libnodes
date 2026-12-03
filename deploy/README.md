@@ -252,6 +252,9 @@ sets four of them (`LIBRARY_ROOT`, `STATE_DIR`, `CATALOG_DB`, `CONCURRENCY=3`) a
 | `LIBNODES_LOG_RETENTION` | `200` | job logs kept on disk |
 | `LIBNODES_PASSWORD` | *(empty)* | the shared login password; **empty means no login at all** |
 | `LIBNODES_SESSION_DAYS` | `30` | how long "stay signed in" lasts |
+| `LIBNODES_GUEST` | `false` | serve the read-only guest catalogue (`/books`, `/opds`) to whoever can reach the port. With no `LIBNODES_PASSWORD` the fleet pages then answer 403 — see §Access |
+| `LIBNODES_GUEST_PASSWORD` | *(empty)* | asked of guests over HTTP Basic (any user name); empty asks nothing. Must differ from `LIBNODES_PASSWORD`, or the service refuses to start |
+| `LIBNODES_GUEST_CLEARANCE` | `0` | the highest catalogue `clearance` a guest is shown and served. `100` shares every book, classified or not |
 
 ## Access
 
@@ -291,6 +294,40 @@ deploy is how you check the lock actually came back up.
 
 Changing the password and restarting logs everybody out — the cookie is signed with a key
 derived from the password, so old sessions stop verifying. There is nothing to clear.
+
+### The guest catalogue
+
+Off unless `LIBNODES_GUEST=true`, and pi5 does not set it. On, `/books`, `/opds` and
+`/books/get/…` are served **without** the login, to GET and HEAD only; every other path
+keeps the lock. It goes in `/etc/default/libnodes` beside the password, for the same reason
+the password does:
+
+```bash
+echo "LIBNODES_GUEST=true" | sudo tee -a /etc/default/libnodes >/dev/null
+sudo systemctl restart libnodes
+```
+
+What a guest can then reach is decided by three things, and it is worth knowing which:
+
+- **Clearance.** Only books the catalogue rates at or below `LIBNODES_GUEST_CLEARANCE` are
+  listed, found or served; a book with no catalogue row counts as 100. On pi5 (2026-12-03)
+  that is 2,801 of 20,882 books at the default of 0. A book reclassified in urantia-library
+  changes for guests at the next index rebuild — every `LIBNODES_REINDEX_INTERVAL`, and at
+  the end of every Pull — not at once.
+- **The guest password**, if one is set. It is sent on every request in what is, without
+  TLS, clear text; it keeps a neighbour out, not an eavesdropper. It never opens `/login`.
+- **The main password.** With guest on and `LIBNODES_PASSWORD` unset, the fleet pages
+  answer 403 instead of opening, and the service logs
+
+  ```
+  WARNING:  LIBNODES_GUEST is on and no LIBNODES_PASSWORD is set - only the guest catalogue is served; ...
+  ```
+
+  Fail-open was a decision about a home LAN. A host that turns guest on has said strangers
+  are expected, so there a lost password must not hand them the fleet.
+
+A guest download is recorded nowhere: not in a manifest (nobody knows whose device it
+was) and not in the job history. The requests are in the journal, as every request is.
 
 ## Pull, and the one privilege LibNodes needs
 

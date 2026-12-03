@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -15,6 +16,7 @@ from .config import get_devices, get_settings
 from .library import PathError
 from .routes import auth as auth_routes
 from .routes import devices as devices_routes
+from .routes import guest as guest_routes
 from .routes import jobs as jobs_routes
 from .routes import library as library_routes
 from .routes import settings as settings_routes
@@ -44,21 +46,37 @@ def create_app() -> FastAPI:
     # auth.OPEN_PATHS lists what is deliberately not.
     app.add_middleware(AuthMiddleware)
 
-    if not settings.auth_enabled:
+    # No logging is configured, so these go through logging.lastResort bare -- hence the
+    # literal "WARNING:  ".
+    log = logging.getLogger("libnodes")
+    if settings.guest and not settings.auth_enabled:
+        log.warning(
+            "WARNING:  LIBNODES_GUEST is on and no LIBNODES_PASSWORD is set - only the "
+            "guest catalogue is served; the fleet pages answer 403 until a password is "
+            "set. See deploy/README.md section Access."
+        )
+    elif not settings.auth_enabled:
         # Fail-open by design, so this warning is all that stands between a host that
-        # lost its password and a fleet the LAN can drive. No logging is configured, so it
-        # goes through logging.lastResort bare -- hence the literal "WARNING:  ".
-        logging.getLogger("libnodes").warning(
+        # lost its password and a fleet the LAN can drive.
+        log.warning(
             "WARNING:  no LIBNODES_PASSWORD set - the UI is open to every host that "
             "can reach this port. See deploy/README.md section Access."
+        )
+    if settings.guest and not settings.guest_password.get_secret_value():
+        log.warning(
+            "WARNING:  LIBNODES_GUEST is on with no LIBNODES_GUEST_PASSWORD - every "
+            "host that can reach this port can read and download the books cleared at "
+            "%d or below.",
+            settings.guest_clearance,
         )
 
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     @app.exception_handler(PathError)
     async def _path_error(request: Request, exc: PathError) -> HTMLResponse:
+        # Escaped: the message quotes the path it refused, which is the request's own `p`.
         return HTMLResponse(
-            f'<div class="hint t-err">{exc}</div>', status_code=400
+            f'<div class="hint t-err">{html.escape(str(exc))}</div>', status_code=400
         )
 
     @app.get("/", include_in_schema=False)
@@ -112,6 +130,7 @@ def create_app() -> FastAPI:
     app.include_router(jobs_routes.router)
     app.include_router(settings_routes.router)
     app.include_router(auth_routes.router)
+    app.include_router(guest_routes.router)
     return app
 
 

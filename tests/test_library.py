@@ -84,6 +84,51 @@ def test_dangling_symlink_is_skipped_not_fatal(index):
     assert index.meta().entry_count > 0
 
 
+def test_a_readers_sidecar_folder_is_no_part_of_the_library(settings, library):
+    """KOReader keeps `<book>.sdr/` beside a book it has opened: one person's place and
+    notes in it. On a reader's own tree those sit among the books (seven on the Tab S4,
+    2026-12-03, each shown as a folder), and the index is what every view, every search
+    and every guest download reads -- so it is the walk that leaves them out: at any
+    depth, with all they hold, and out of their folder's totals. A *file* of that name
+    is a file."""
+    from libnodes.library import LibraryIndex
+
+    index = LibraryIndex(settings)
+    index.reindex()
+    joyce = index.entry("Fiction/Joyce")
+    whole = index.meta()
+
+    sidecar = library / "Fiction" / "Joyce" / "Ulysses.sdr"
+    (sidecar / "deeper").mkdir(parents=True)
+    (sidecar / "metadata.pdf.lua").write_text("-- page 301")
+    (sidecar / "deeper" / "scribble.png").write_bytes(b"png")
+    (library / "Top.sdr").mkdir()
+    (library / "Top.sdr" / "metadata.epub.lua").write_text("-- page 2")
+    index.reindex()
+
+    for gone in (
+        "Fiction/Joyce/Ulysses.sdr",
+        "Fiction/Joyce/Ulysses.sdr/metadata.pdf.lua",
+        "Fiction/Joyce/Ulysses.sdr/deeper",
+        "Fiction/Joyce/Ulysses.sdr/deeper/scribble.png",
+        "Top.sdr",
+        "Top.sdr/metadata.epub.lua",
+    ):
+        assert index.entry(gone) is None, gone
+    assert [e.name for e in index.children("Fiction/Joyce")] == ["Ulysses.pdf"]
+    assert "Top.sdr" not in [e.name for e in index.children("")]
+    assert index.search("metadata", ceiling=100, limit=10, offset=0) == []
+    after = index.entry("Fiction/Joyce")
+    assert (after.files, after.size) == (joyce.files, joyce.size)
+    assert (index.meta().entry_count, index.meta().file_count, index.meta().total_bytes) == (
+        whole.entry_count, whole.file_count, whole.total_bytes,
+    )
+
+    (library / "Science" / "notes.sdr").write_text("a file, whatever it is called")
+    index.reindex()
+    assert index.entry("Science/notes.sdr").is_dir is False
+
+
 def test_a_link_that_leads_anywhere_but_the_vault_is_no_book(settings, library, tmp_path):
     """The tree arrives from an upstream that serves the public, and a push dereferences:
     a link to a file of this host's own would send that file to a device. Inside the tree
@@ -276,3 +321,268 @@ def test_subtree_is_everything_below_and_nothing_beside(index, library):
     for path in ("Science", "Fiction", "Science/Physics"):
         assert sorted(e.path for e in index.subtree(path)) == sorted(walk(path))
     assert "Science-Fiction/Solaris.epub" not in {e.path for e in index.subtree("Science")}
+
+
+# --- what the guest catalogue reads -------------------------------------------
+#
+# Clearance and the search column are computed once, at build, so that a guest's request
+# is one indexed predicate. These pin what was computed; tests/test_guest.py pins what a
+# guest is then shown.
+
+
+def _guest_index():
+    """Built after `guest_library` has repointed the catalogue, which is why not `index`."""
+    from libnodes.config import get_settings
+    from libnodes.library import LibraryIndex
+
+    ix = LibraryIndex(get_settings())
+    ix.reindex()
+    return ix
+
+
+def _names(rows) -> list[str]:
+    return [e.name for e in rows]
+
+
+def test_the_catalogues_clearance_is_folded_in_with_its_titles(guest_library):
+    ix = _guest_index()
+    landau = ix.entry("Science/Physics/Landau.pdf")
+    assert (landau.title, landau.author, landau.clearance) == (
+        "Теоретическая физика", "Ландау", 10,
+    )
+    assert not landau.visible(0)
+    assert landau.visible(10) and landau.visible(100)
+
+
+def test_a_book_no_catalogue_has_classified_is_uncleared(guest_library):
+    """Fail closed. `Unlisted.epub` has a blob the catalogue never heard of; `note.txt`
+    has no blob to ask about. NULL is kept as NULL -- "nobody said" -- and read as 100."""
+    from libnodes.library import UNCLEARED
+
+    ix = _guest_index()
+    for path in ("Fiction/Aldiss/Unlisted.epub", "Plain/note.txt"):
+        entry = ix.entry(path)
+        assert entry.clearance is None
+        assert not entry.visible(UNCLEARED - 1)
+        assert entry.visible(UNCLEARED)
+
+
+def test_a_folder_is_as_open_as_the_most_open_book_beneath_it(guest_library):
+    """So one predicate answers "may a guest see this" for a folder and a file alike,
+    and a folder is listed exactly when opening it would show something."""
+    ix = _guest_index()
+    assert ix.entry("Science").clearance == 0  # Feynman, two levels down
+    assert ix.entry("Science/Physics").clearance == 0
+    assert ix.entry("Science/Chess").clearance == 100
+    assert ix.entry("Mixed").clearance == 0
+    assert ix.entry("Mixed/Inner").clearance == 0
+    assert ix.entry("Fiction/Aldiss").clearance == 0  # White-Mars, not Unlisted
+    assert ix.entry("Plain").clearance == 100  # one file nobody classified
+
+
+def test_a_ceiling_narrows_a_listing_and_no_ceiling_is_the_fleets_own_view(guest_library):
+    ix = _guest_index()
+    assert _names(ix.children("Science", ceiling=0)) == ["Physics"]
+    assert _names(ix.children("Science/Physics", ceiling=0)) == ["Feynman.djvu"]
+    assert _names(ix.children("Science/Physics", ceiling=10)) == ["Feynman.djvu", "Landau.pdf"]
+    assert _names(ix.children("", ceiling=0)) == ["Fiction", "Mixed", "Science", "Web"]
+    # The Library page passes none and loses nothing: not the uncleared, not the
+    # uncatalogued.
+    assert _names(ix.children("Science")) == _names(ix.children("Science", ceiling=100))
+    assert "Chess" in _names(ix.children("Science"))
+    assert "Plain" in _names(ix.children(""))
+
+
+def test_a_catalogue_from_before_clearance_gives_titles_and_clears_nothing(
+    guest_library, tmp_path, monkeypatch
+):
+    import os
+    import sqlite3
+
+    from libnodes.config import reset_caches
+
+    old = tmp_path / "old-catalog.db"
+    blob = os.path.basename(os.readlink(guest_library / "Fiction/Joyce/Ulysses.pdf"))
+    conn = sqlite3.connect(old)
+    with conn:
+        conn.execute("CREATE TABLE books (id TEXT PRIMARY KEY, title TEXT, author TEXT)")
+        conn.execute("INSERT INTO books VALUES (?, 'Ulysses', 'James Joyce')", (blob,))
+    conn.close()
+    monkeypatch.setenv("LIBNODES_CATALOG_DB", str(old))
+    reset_caches()
+
+    ix = _guest_index()
+    ulysses = ix.entry("Fiction/Joyce/Ulysses.pdf")
+    assert (ulysses.title, ulysses.clearance) == ("Ulysses", None)
+    assert ix.children("", ceiling=0) == []
+    assert ix.search("ulysses", ceiling=0) == []
+    assert [e.name for e in ix.search("ulysses", ceiling=100)] == ["Ulysses.pdf"]
+
+
+def test_search_is_every_word_in_name_title_or_author_whatever_the_case(guest_library):
+    ix = _guest_index()
+
+    def found(q: str, ceiling: int = 0) -> list[str]:
+        return [e.path for e in ix.search(q, ceiling=ceiling)]
+
+    assert found("ФЕЙНМАНОВСКИЕ") == ["Science/Physics/Feynman.djvu"]
+    assert found("лекции feynman") == ["Science/Physics/Feynman.djvu"]  # title + name
+    assert found("ТОЛСТОЙ война") == ["Fiction/Толстой/Война и мир.fb2.zip"]
+    assert found("joyce aldiss") == []  # every word, not any
+    # No title and no author: `||` with a NULL would have made its whole row NULL.
+    assert found("deep") == ["Mixed/Inner/Deep.epub"]
+    # Folders are found too, and above the ceiling nothing is.
+    assert found("chess") == []
+    assert found("chess", 100) == ["Science/Chess"]
+    assert found("") == [] and found("   ") == []
+
+
+def test_search_takes_a_like_wildcard_as_the_character_it_is(guest_library):
+    ix = _guest_index()
+    assert _names(ix.search("100%", ceiling=0)) == ["C++ & C# 100%.pdf"]
+    assert _names(ix.search("%", ceiling=0)) == ["C++ & C# 100%.pdf"]
+    assert ix.search("_", ceiling=100) == []
+    assert ix.search("\\", ceiling=100) == []
+
+
+def test_search_matches_a_name_however_its_accents_were_typed(guest_library):
+    """A file copied from a Mac is named in decomposed form: `e` then a combining acute.
+    Typed on a phone the same word is one precomposed letter, and a different string."""
+    (guest_library / "Plain" / "Cafe\u0301.txt").write_text("decomposed")
+    ix = _guest_index()
+    assert _names(ix.search("caf\u00e9", ceiling=100)) == ["Cafe\u0301.txt"]
+    assert _names(ix.search("CAF\u00c9", ceiling=100)) == ["Cafe\u0301.txt"]
+
+
+def test_a_second_page_of_a_search_continues_the_first(guest_library):
+    ix = _guest_index()
+    everything = [e.path for e in ix.search("i", ceiling=100, limit=1000)]
+    assert len(everything) > 6
+    assert everything == sorted(everything)
+    pages = [
+        [e.path for e in ix.search("i", ceiling=100, limit=3, offset=at)]
+        for at in range(0, len(everything), 3)
+    ]
+    assert [path for page in pages for path in page] == everything
+
+
+def test_a_search_is_bounded_however_many_words_it_is_given(guest_library):
+    """Each word is another scan of the index, and the request is anonymous."""
+    from libnodes.library import MAX_TERMS
+
+    ix = _guest_index()
+    # The words past the cap are dropped, not refused: these would match nothing.
+    q = " ".join(["ulysses"] * MAX_TERMS + ["no-such-word"])
+    assert _names(ix.search(q, ceiling=0)) == ["Ulysses.pdf"]
+
+
+def test_an_index_built_to_another_schema_is_no_index(index):
+    """A file from before `clearance` has no such column, and a reader that opened it
+    would fail on every query. It is read as what it is to this code: not built yet."""
+    import sqlite3
+
+    from libnodes.library import SCHEMA_VERSION
+
+    assert index.usable and index.meta().ready
+    conn = sqlite3.connect(index.db_path)
+    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
+    conn.close()
+
+    assert not index.usable
+    assert not index.meta().ready
+    assert index.children("") == []
+    assert index.entry("Fiction") is None
+    assert index.search("ulysses", ceiling=100) == []
+
+    index.reindex()
+    assert index.usable
+    assert index.entry("Fiction") is not None
+
+
+async def test_an_unreadable_index_is_rebuilt_before_the_jobs_start(
+    settings, devices_file, monkeypatch
+):
+    """A job taken back at a restart records what it sent by asking the index, and
+    against none it would credit its device with nothing, silently. So the one start-up
+    after an upgrade waits for the rebuild; a file that is merely missing does not."""
+    import sqlite3
+
+    from libnodes.config import reset_caches
+    from libnodes.jobs import JobRunner
+    from libnodes.main import create_app
+
+    monkeypatch.setenv("LIBNODES_REINDEX_ON_START", "true")
+    reset_caches()
+    app = create_app()
+    lib = app.state.lib
+    lib.index.reindex()
+    conn = sqlite3.connect(lib.index.db_path)
+    conn.execute("PRAGMA user_version = 0")
+    conn.close()
+    assert not lib.index.usable
+
+    seen: list[bool] = []
+    start = JobRunner.start
+
+    def recording(self) -> None:
+        seen.append(lib.index.usable)
+        start(self)
+
+    monkeypatch.setattr(JobRunner, "start", recording)
+    async with app.router.lifespan_context(app):
+        assert seen == [True]
+        assert lib.index.entry("Fiction/Joyce/Ulysses.pdf") is not None
+
+
+def test_a_download_reads_the_vault_and_a_plain_file_reads_itself(guest_library):
+    """`servable` hands back the blob, not the link: the link is read once, here, and
+    whoever opens the result cannot be sent elsewhere by a link changed in between."""
+    import os
+
+    ix = _guest_index()
+    book = ix.entry("Fiction/Joyce/Ulysses.pdf")
+    assert ix.servable(book) == guest_library / ".data" / book.blob
+    assert not os.path.islink(ix.servable(book))
+    plain = ix.entry("Plain/note.txt")
+    assert ix.servable(plain) == guest_library / "Plain" / "note.txt"
+    assert ix.servable(ix.entry("Fiction")) is None
+    assert ix.servable(ix.entry("")) is None
+
+
+def test_a_folder_that_became_a_link_since_the_walk_serves_nothing(guest_library):
+    """The walk descends into no link, so an indexed path ran through real directories.
+    A folder replaced by a link afterwards would carry the same path somewhere the index
+    never looked -- here, to the credentials `SKIP_TOPLEVEL` exists to hide."""
+    ix = _guest_index()
+    note = ix.entry("Plain/note.txt")
+    book = ix.entry("Mixed/Inner/Deep.epub")
+    assert ix.servable(note) and ix.servable(book)
+
+    (guest_library / "urantia-library" / "note.txt").write_text("TOKEN=nope")
+    (guest_library / "Plain").rename(guest_library / "Plain.was")
+    (guest_library / "Plain").symlink_to("urantia-library")
+    assert (guest_library / "Plain" / "note.txt").read_text() == "TOKEN=nope"
+    assert ix.servable(note) is None
+
+    # A link higher up, and one that leads to a perfectly good copy: still not the tree
+    # that was walked.
+    (guest_library / "Mixed").rename(guest_library / "Mixed.was")
+    (guest_library / "Mixed").symlink_to("Mixed.was")
+    assert (guest_library / "Mixed" / "Inner" / "Deep.epub").exists()
+    assert ix.servable(book) is None
+
+
+def test_a_library_reached_through_a_link_still_serves(guest_library, tmp_path, monkeypatch):
+    """Termux reaches the card as `~/sd`, a link. The check above must not mistake the
+    way *to* the library for a change inside it."""
+    from libnodes.config import reset_caches
+
+    way_in = tmp_path / "sd"
+    way_in.symlink_to(guest_library)
+    monkeypatch.setenv("LIBNODES_LIBRARY_ROOT", str(way_in))
+    reset_caches()
+
+    ix = _guest_index()
+    assert ix.servable(ix.entry("Plain/note.txt")).read_text() == "plain"
+    book = ix.entry("Fiction/Joyce/Ulysses.pdf")
+    assert ix.servable(book).read_bytes() == b"pdf payload" * 100

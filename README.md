@@ -276,12 +276,13 @@ infer from its label is a bad action.
 | `procs.py` | subprocess teardown: terminate, wait, release the pipes |
 | `manifests.py` | what each device holds; `PRESENT ON`, staleness and the coverage map |
 | `scan.py` | remote listing, and recovery of mangled filenames |
-| `auth.py` | the shared-password lock: signed cookie, middleware, what stays open |
+| `auth.py` | the shared-password lock: signed cookie, middleware, what stays open, and the guest door |
+| `opds.py` | the guest catalogue's Atom feeds: index entries in, OPDS 1.2 out |
 | `watch.py` | inotify on `devices.yaml`, so edits appear without polling |
 | `host.py` | `/proc` telemetry for the rail footer |
 | `cardprefs.py` | which parts of a GRID card this browser draws; the Settings ticks |
 | `libpos.py` | where in the Library this browser was, for the rail's link back |
-| `routes/` | one module per view; full pages return the shell, everything else a fragment |
+| `routes/` | one module per view; full pages return the shell, everything else a fragment. `routes/guest.py` is the exception that shows no fleet: the read-only catalogue |
 
 Outside the package, `tools/shot.py` photographs and interrogates the running UI over the
 DevTools protocol — the Pi has no display, so it is how the UI is looked at at all.
@@ -327,9 +328,49 @@ second.
 `deploy/README.md` §Access says where to put the password on the Pi — `/etc/default/libnodes`,
 not `.env`, which an rsync deploy to another host would delete.
 
+## A book for a device nobody registered
+
+Everything above needs a row in `devices.yaml` and an ssh key. A friend's phone has neither,
+and neither does a Kobo away from home. For those, `LIBNODES_GUEST=true` opens a read-only
+catalogue beside the fleet UI — and nothing else:
+
+- `/books` — a page for a browser: folders, a search box, a link per book. No script, so
+  it works in whatever browser the device has.
+- `/opds` — the same tree as OPDS 1.2 feeds, for an e-reader. In KOReader, with its OPDS
+  plugin enabled: from the file browser *Search → OPDS catalog*, then *Add OPDS catalog* in
+  the menu at the top left; give it `http://<host>:8090/opds` and tick *Use server
+  filenames*. Folders and books arrive in one list, as they are laid out, each book with
+  its format and size; search and the download queue work.
+- `/books/get/<path>` — the file, with `Range`, so a dropped download resumes.
+
+Three things were decided against the obvious:
+
+- **A guest sees only what the catalogue has cleared.** urantia-library gives every book a
+  `clearance`, 100 until someone classifies it. The guest catalogue shows what is rated at
+  or below `LIBNODES_GUEST_CLEARANCE` — 0 by default, the public books — and treats a book
+  the catalogue has never heard of as 100. Sharing everything is one setting on a host
+  that means to; it is not what a missing catalogue row gets you.
+- **A feed gives a book its filename as its title, and its format and size where an
+  author would be.** KOReader's list draws an entry's title and author and nothing else, so
+  that is the only place a size can be seen before a download: `White-Mars - EPUB · 480 B`.
+  It also saves a download as `author - title.ext` — "Unknown Author" when a feed names
+  none — so no feed can make the saved file carry the library's own name. *Use server
+  filenames* does: KOReader then asks the download what the file is called, and is told
+  `White-Mars.epub`, the name the library and the next push from pi5 know it by. The
+  catalogue's own title and author are under *Book information*.
+- **Turning guest on with no `LIBNODES_PASSWORD` closes the fleet pages.** No password
+  normally means no lock, which is a decision about a home LAN. A host that invites
+  strangers has said who else is on the network, so there the same omission answers 403.
+
+A guest password (`LIBNODES_GUEST_PASSWORD`) is asked for over HTTP Basic, which both a
+browser and KOReader's catalogue dialog speak. It opens the catalogue only.
+
+The same catalogue runs on an Android device over the library on its own card, which
+makes a phone with a hotspot a library for whatever is near it: `deploy/android/README.md`.
+
 ## Testing notes
 
-About 730 tests, ~30 s on the Pi 5, no network required. Two fixtures encode lessons that cost
+About 880 tests, ~35 s on the Pi 5, no network required. Two fixtures encode lessons that cost
 real debugging:
 
 - `tests/data_rsync_human.log` — verbatim output from a real transfer. `-avhP` includes
@@ -350,7 +391,8 @@ parsing `app.css`, which needs no browser.
 
 Working: devices with live reachability, library explorer with instant filter, pushes to
 one or many devices, live SSE progress dock, job history with logs, scan/adopt, dry runs,
-light and dark themes, responsive layout for tablets, optional shared-password login.
+light and dark themes, responsive layout for tablets, optional shared-password login, and a
+read-only guest catalogue (browser and OPDS) for devices that were never registered.
 
 Not built yet: the device configuration drawer (edit `devices.yaml` by hand for now —
 changes take effect immediately), presets, wake-on-LAN.

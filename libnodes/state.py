@@ -119,6 +119,17 @@ class AppState:
 
     async def start(self) -> None:
         self.settings.ensure_dirs()
+        if (
+            self.settings.reindex_on_start
+            and self.index.db_path.exists()
+            and not self.index.usable
+        ):
+            # An index this code cannot read (`library.SCHEMA_VERSION`): rebuilt and waited
+            # for, before the runner takes back the jobs a restart left queued. One that
+            # finished against no index would credit its device with nothing
+            # (`JobRunner._update_manifest` records only what the index holds), and nothing
+            # would say so. A file that is merely missing is built in the background, below.
+            await self.reindex()
         self.probe.start()
         self.jobs.start()
         self.config_watch.start()

@@ -11,8 +11,8 @@ import asyncio
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from ..auth import COOKIE, authenticated, check_password, mint, safe_next
-from ..deps import state
+from ..auth import COOKIE, GUEST_HOME, authenticated, check_password, mint, safe_next
+from ..deps import state, theme_of
 from ..templating import templates
 
 router = APIRouter()
@@ -22,9 +22,11 @@ def _login_context(request: Request, error: str = "") -> dict:
     """Deliberately thin: nothing base_context collects may be shown here."""
     return {
         "request": request,
-        "theme": "light" if request.cookies.get("libnodes_theme") == "light" else "dark",
+        "theme": theme_of(request),
         "error": error,
         "next": safe_next(request.query_params.get("next")),
+        # The one other thing this host offers someone without the password.
+        "guest_home": GUEST_HOME if state(request).settings.guest else "",
     }
 
 

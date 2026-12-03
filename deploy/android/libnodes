@@ -1,0 +1,183 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# LibNodes' guest catalogue on an Android device, under Termux.
+#
+#   libnodes start      serve the library, and hold Termux's wake lock so that a dark
+#                       screen does not stop it
+#   libnodes stop       stop serving
+#   libnodes restart
+#   libnodes status     is it up, how much it holds, and the addresses to give a reader
+#   libnodes reindex    walk the library again, after books were added or removed
+#   libnodes log        follow the server's log
+#
+# Settings are LIBNODES_ variables in ~/.config/libnodes/env; only LIBNODES_LIBRARY_ROOT
+# has no default. Setting up a device, and why each default: deploy/android/README.md.
+set -u
+
+self="$(readlink -f "$0")"
+tree="$(cd "$(dirname "$self")/../.." && pwd)"
+conf="${LIBNODES_ENV:-$HOME/.config/libnodes/env}"
+if [ -f "$conf" ]; then
+    set -a
+    # shellcheck disable=SC1090
+    . "$conf"
+    set +a
+fi
+
+die() {
+    echo "libnodes: $*" >&2
+    exit 1
+}
+
+[ -n "${LIBNODES_LIBRARY_ROOT:-}" ] || die "no LIBNODES_LIBRARY_ROOT: give it one in $conf"
+
+export LIBNODES_LIBRARY_ROOT
+export LIBNODES_STATE_DIR="${LIBNODES_STATE_DIR:-$HOME/.local/state/libnodes}"
+# The catalogue that gives books their titles and clearance, where a tree came with one.
+export LIBNODES_CATALOG_DB="${LIBNODES_CATALOG_DB:-$LIBNODES_LIBRARY_ROOT/.data/db/lib.db}"
+export LIBNODES_GUEST="${LIBNODES_GUEST:-true}"
+# No walk on a timer. Every stat here goes through Android's storage layer: 1.3 ms each
+# on a Note 10+ (Android 12), a 62 s walk; 30 s on a Tab S4 (2026-12-03). The library
+# changes when its owner changes it, and `libnodes reindex` is how the server hears.
+export LIBNODES_REINDEX_INTERVAL="${LIBNODES_REINDEX_INTERVAL:-0}"
+
+port="${LIBNODES_PORT:-8090}"
+py="$tree/.venv/bin/python"
+pidfile="$LIBNODES_STATE_DIR/server.pid"
+log="$LIBNODES_STATE_DIR/server.log"
+
+running() {
+    local pid
+    pid="$(cat "$pidfile" 2>/dev/null)" || return 1
+    # The command line as well as the number: a pid outlives its process in this file,
+    # and Android hands numbers out again.
+    [ -n "$pid" ] && [ -r "/proc/$pid/cmdline" ] \
+        && tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q "libnodes.main:app"
+}
+
+# Every address a reader could use, as "interface address" lines. Asked afresh each time:
+# a hotspot's appears when it is switched on, and the server, bound to 0.0.0.0, answers
+# there without a restart (Tab S4, 2026-12-03). The mobile-data interfaces are left out
+# of the list, not out of the bind: an operator's NAT is what keeps those from the world.
+addresses() {
+    local found
+    found="$(ip -4 -o addr show 2>/dev/null | awk '{ sub("/.*", "", $4); print $2, $4 }')"
+    # Newer Android refuses an app the netlink socket `ip` needs; ifconfig still answers.
+    [ -n "$found" ] || found="$(ifconfig 2>/dev/null | awk '
+        /^[A-Za-z0-9_.-]+:/ { name = $1; sub(":$", "", name) }
+        $1 == "inet" { print name, $2 }')"
+    echo "$found" | awk '$1 != "" && $1 != "lo" && $1 !~ /^(rmnet|ccmni|dummy|v4-|tun)/'
+}
+
+status() {
+    if ! running; then
+        echo "LibNodes is not running.  Start it with: libnodes start"
+        return 1
+    fi
+    curl -s -m 5 "http://127.0.0.1:$port/healthz" | "$py" -c '
+import json, sys, time
+try:
+    index = json.load(sys.stdin)["index"]
+except ValueError:
+    print("LibNodes is starting.")
+    raise SystemExit
+if not index["ready"]:
+    print("LibNodes is up and walking the library for the first time: a minute or so.")
+else:
+    count = index["entries"]
+    when = time.strftime("%d %b %H:%M", time.localtime(index["indexed_at"]))
+    again = ", and being walked again now" if index["running"] else ""
+    print(f"LibNodes is serving {count:,} files and folders, indexed {when}{again}.")
+'
+    local any=0 name address
+    while read -r name address; do
+        [ -n "$address" ] || continue
+        any=1
+        printf '  http://%s:%s    (%s; in KOReader add /opds)\n' "$address" "$port" "$name"
+    done <<EOF
+$(addresses)
+EOF
+    [ "$any" = 1 ] || echo "  No network yet: join a Wi-Fi network or switch on the hotspot."
+}
+
+start() {
+    if running; then
+        status
+        return
+    fi
+    [ -d "$LIBNODES_LIBRARY_ROOT" ] || die "no library at $LIBNODES_LIBRARY_ROOT"
+    [ -x "$py" ] || die "no Python environment at $tree/.venv: see deploy/android/README.md"
+    mkdir -p "$LIBNODES_STATE_DIR" || die "cannot create $LIBNODES_STATE_DIR"
+    # A new state directory is seeded with LibNodes' example fleet, and the probe then
+    # asks whatever network this is -- a friend's, on a hotspot -- for hosts by name.
+    [ -f "$LIBNODES_STATE_DIR/devices.yaml" ] \
+        || printf 'devices: []\n' > "$LIBNODES_STATE_DIR/devices.yaml"
+    if [ "$(stat -c %s "$log" 2>/dev/null || echo 0)" -gt 5000000 ]; then
+        mv -f "$log" "$log.1"
+    fi
+    # Without it Android suspends Termux soon after the screen goes dark. `stop` leaves
+    # it held: whoever runs sshd here holds the same lock for that, and it is one lock.
+    termux-wake-lock 2>/dev/null || echo "libnodes: could not take Termux's wake lock" >&2
+
+    cd "$tree" || die "no tree at $tree"
+    # The shutdown timeout is for `stop`: without one uvicorn waits for every open
+    # connection, and a reader that wandered off mid-download holds its own for ever.
+    nohup "$py" -m uvicorn libnodes.main:app --host 0.0.0.0 --port "$port" --workers 1 \
+        --timeout-graceful-shutdown 5 >> "$log" 2>&1 < /dev/null &
+    echo $! > "$pidfile"
+
+    local _
+    for _ in $(seq 1 80); do
+        if curl -s -m 2 -o /dev/null "http://127.0.0.1:$port/healthz"; then
+            status
+            return
+        fi
+        if ! running; then
+            tail -n 15 "$log" >&2
+            die "it did not start; the end of $log is above"
+        fi
+        sleep 0.5
+    done
+    die "started, but not answering on port $port yet: libnodes log"
+}
+
+stop() {
+    if ! running; then
+        echo "LibNodes is not running."
+        rm -f "$pidfile"
+        return
+    fi
+    local pid _
+    pid="$(cat "$pidfile")"
+    kill "$pid"
+    for _ in $(seq 1 60); do
+        running || break
+        sleep 0.25
+    done
+    running && die "pid $pid has not stopped"
+    rm -f "$pidfile"
+    echo "LibNodes is stopped. Termux's wake lock is as it was: termux-wake-unlock lets"
+    echo "the device sleep again, if nothing else here needs it awake."
+}
+
+reindex() {
+    running && stop > /dev/null
+    # A missing index is the one the server rebuilds at start, in the background.
+    rm -f "$LIBNODES_STATE_DIR/index.db"
+    start
+}
+
+case "${1:-status}" in
+    start) start ;;
+    stop) stop ;;
+    restart)
+        running && stop > /dev/null
+        start
+        ;;
+    status) status ;;
+    reindex) reindex ;;
+    log) exec tail -n 30 -f "$log" ;;
+    *)
+        echo "usage: libnodes start | stop | restart | status | reindex | log" >&2
+        exit 2
+        ;;
+esac

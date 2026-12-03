@@ -16,6 +16,16 @@ def state(request: Request) -> AppState:
     return request.app.state.lib
 
 
+def theme_of(request: Request) -> str:
+    """Light, unless this browser's toggle has said dark (`libnodes_theme`, app.js).
+
+    One function for the three shells that stamp it -- base.html, login.html and
+    guest.html. The last two take no `base_context` and have no toggle, so for a guest
+    what a browser with no cookie gets here is the only theme there is.
+    """
+    return "dark" if request.cookies.get("libnodes_theme") == "dark" else "light"
+
+
 def base_context(request: Request, active: str) -> dict:
     """Everything `base.html` needs, for both full pages and dock-bearing fragments.
 
@@ -31,7 +41,7 @@ def base_context(request: Request, active: str) -> dict:
         # The library's own size from the index; statvfs would count the whole disk.
         "library_bytes": index_meta.total_bytes,
         "index_meta": index_meta,
-        "theme": "light" if request.cookies.get("libnodes_theme") == "light" else "dark",
+        "theme": theme_of(request),
         "auth_enabled": app.settings.auth_enabled,
         "job_count": running + pending,
         "host": host_stats(app.settings.library_root),

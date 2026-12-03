@@ -5,10 +5,18 @@ outside OPEN_PATHS is served without a valid cookie (a middleware, so a route ad
 is covered by construction); a fragment request never receives a page (`_deny`); and a
 password change ends every session, the signing key being derived from it. A cookie, not a
 header, because /jobs/stream is an EventSource, which cannot send one.
+
+One exception, and only by setting: with `LIBNODES_GUEST` on, a GET or HEAD under
+GUEST_PATHS is served without the cookie -- the read-only catalogue of `routes/guest.py`,
+behind its own HTTP Basic password if one is set. Nothing else opens, and a host that
+turns guest on with no main password closes its fleet pages rather than leaving them to
+the strangers it has just invited (`_fleet_closed`).
 """
 
 from __future__ import annotations
 
+import asyncio
+import base64
 import hashlib
 import hmac
 import secrets
@@ -16,7 +24,7 @@ import time
 from urllib.parse import quote, urlsplit
 
 from starlette.requests import Request
-from starlette.responses import RedirectResponse, Response
+from starlette.responses import PlainTextResponse, RedirectResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .config import get_settings
@@ -30,6 +38,14 @@ LOGIN_PATH = "/login"
 #: paths, /static the one prefix, so a future /healthz-detail is not born unprotected.
 OPEN_PATHS = frozenset({"/healthz", "/login", "/logout"})
 OPEN_PREFIX = "/static/"
+
+#: The guest catalogue: the browser page and its downloads, and the OPDS feeds. Exact
+#: paths and their own subtrees, for the reason above. Open only while `settings.guest`
+#: is on, and only to GET and HEAD, so a POST added under either is closed by construction.
+GUEST_PATHS = frozenset({"/books", "/opds"})
+GUEST_PREFIXES = ("/books/", "/opds/")
+GUEST_HOME = "/books"
+GUEST_METHODS = frozenset({"GET", "HEAD"})
 
 #: The whole pages, where `safe_next` may send a browser after login. A page missing here
 #: still works; login just lands on /devices instead.
@@ -89,6 +105,27 @@ def is_open(path: str) -> bool:
     return path in OPEN_PATHS or path.startswith(OPEN_PREFIX)
 
 
+def is_guest(path: str) -> bool:
+    return path in GUEST_PATHS or path.startswith(GUEST_PREFIXES)
+
+
+def basic_password(header: str | None) -> str | None:
+    """The password an `Authorization: Basic` header carries, or None for anything else:
+    no header, another scheme, or one too mangled to read. The user name is ignored --
+    there is one guest password and no guests to tell apart."""
+    if not header:
+        return None
+    scheme, _, token = header.partition(" ")
+    if scheme.lower() != "basic":
+        return None
+    try:
+        decoded = base64.b64decode(token.strip(), validate=True).decode("utf-8")
+    except ValueError:  # binascii.Error and UnicodeDecodeError are both ValueErrors
+        return None
+    _user, colon, password = decoded.partition(":")
+    return password if colon else None
+
+
 def authenticated(request: Request, password: str) -> bool:
     token = request.cookies.get(COOKIE)
     return bool(token) and verify(token, password)
@@ -118,17 +155,42 @@ def _current_page(request: Request) -> str | None:
     return parts.path + (f"?{parts.query}" if parts.query else "")
 
 
-def _deny(request: Request) -> Response:
+def _ask_basic() -> Response:
+    """What makes a browser show its password box and an OPDS client report a bad login."""
+    return Response(
+        status_code=401,
+        headers={"WWW-Authenticate": 'Basic realm="LibNodes library", charset="UTF-8"'},
+    )
+
+
+def _fleet_closed(request: Request) -> Response:
+    """Guest on, no main password: the catalogue is all this host serves. The fail-open
+    default was a decision about a home LAN; turning guest on says who else is here."""
+    if request.url.path == "/":
+        return RedirectResponse(GUEST_HOME, status_code=303)
+    return PlainTextResponse(
+        "Guest access is on and no LIBNODES_PASSWORD is set, so the fleet pages are "
+        "closed. Set a password to manage this host.\n",
+        status_code=403,
+    )
+
+
+def _deny(request: Request, guest: bool = False) -> Response:
     """Turn away one unauthenticated request in the way its caller understands.
 
     htmx gets 401 + HX-Redirect and an empty body: htmx follows the header before looking
     at the status (verified in 2.0.4), and a login page swapped into a table row is what
-    the standalone-fragment contract forbids. A browser gets a 303 to /login.
+    the standalone-fragment contract forbids. A browser gets a 303 to /login -- or, at the
+    bare address of a host with `guest` on, to the catalogue, which is what a visitor who
+    was handed that address came for. The owner's way in is /login, or any fleet page.
     """
     if request.headers.get("HX-Request") == "true":
         target = safe_next(_current_page(request))
         login = f"{LOGIN_PATH}?next={quote(target, safe='')}"
         return Response(status_code=401, headers={"HX-Redirect": login})
+
+    if guest and request.url.path == "/":
+        return RedirectResponse(GUEST_HOME, status_code=303)
 
     target = request.url.path
     if request.url.query:
@@ -152,28 +214,60 @@ class AuthMiddleware:
         # Per request: tests repoint the cached settings.
         settings = get_settings()
         password = settings.password.get_secret_value()
+        path = scope["path"]
 
-        if not password or is_open(scope["path"]):
+        if is_open(path):
             await self.app(scope, receive, send)
             return
 
         request = Request(scope)
-        if authenticated(request, password):
+        signed_in = bool(password) and authenticated(request, password)
+
+        if settings.guest and is_guest(path) and scope["method"] in GUEST_METHODS:
+            wanted = settings.guest_password.get_secret_value()
+            # A signed-in owner passes too, and sees exactly what a guest would.
+            if signed_in or not wanted:
+                await self.app(scope, receive, send)
+                return
+            given = basic_password(request.headers.get("authorization"))
+            if given is not None and check_password(given, wanted):
+                await self.app(scope, receive, send)
+                return
+            if given is not None:
+                # The login's flat delay: no fast oracle. A first request carries no
+                # header at all and is asked at once.
+                await asyncio.sleep(0.5)
+            await _ask_basic()(scope, receive, send)
+            return
+
+        if not password:
+            if settings.guest:
+                await _fleet_closed(request)(scope, receive, send)
+                return
             await self.app(scope, receive, send)
             return
 
-        await _deny(request)(scope, receive, send)
+        if signed_in:
+            await self.app(scope, receive, send)
+            return
+
+        await _deny(request, guest=settings.guest)(scope, receive, send)
 
 
 __all__ = [
     "COOKIE",
+    "GUEST_HOME",
+    "GUEST_PATHS",
+    "GUEST_PREFIXES",
     "LOGIN_PATH",
     "OPEN_PATHS",
     "OPEN_PREFIX",
     "PAGES",
     "AuthMiddleware",
     "authenticated",
+    "basic_password",
     "check_password",
+    "is_guest",
     "is_open",
     "mint",
     "safe_next",

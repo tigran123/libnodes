@@ -29,6 +29,40 @@ what is left, with pointers into the code. Keep the two from contradicting each 
       "test key" that runs the existing `probe.ssh_argv` and reports
       the exit status — the machinery is already there, only the view is missing.
 
+- [ ] **A portable LibNodes: the guest catalogue on an Android device with the library on
+      its card.** The catalogue itself is built (`routes/guest.py`, README §A book for a
+      device nobody registered) and runs under Termux: on the Tab S4 it indexed the card's
+      plain tree in 30 s and served a 536 MB book over the LAN at 27 MB/s, checksum intact
+      (2026-12-03; Starlette's 64 KiB send chunk against 1 MiB made no difference, so it
+      stays). It is installed on the Tab S4 and the Note 10+ and started by hand there
+      (`deploy/android/`: the `libnodes` command, the recipe, `push.sh`), over the LAN and
+      over the Tab S4's own hotspot. What is left, and each needs deciding before it is
+      built:
+      - *Titles and clearance on a plain tree.* The catalogue join is on the blob id, which
+        a file that is no link does not have, so a device's own tree has no titles and
+        every book is `UNCLEARED`: nothing shows below `LIBNODES_GUEST_CLEARANCE=100`.
+        Intended: pi5 leaves a sidecar (path → blob, title, author, clearance) on the
+        device after a push, and that device's `_enrich` joins it on path. It touches the
+        push, a scan's extras and prune.
+      - *A reindex is a restart there.* No walk on a timer (62 s on the Note 10+, each
+        stat a 1.3 ms round trip through Android 12's storage layer; 30 s on the Tab S4),
+        and with no fleet password there is no Rescan to press: `libnodes reindex` clears
+        the index and starts again, a minute of "still being indexed". A way to ask the
+        running server would keep the old index serving meanwhile.
+      - *A fresh state directory seeds `devices.yaml` with four example hosts, and the
+        probe starts asking for them.* Harmless at home (none resolves; one is a private
+        address); wrong on a hotspot. The Android launcher writes `devices: []` first; a
+        guest-only host should not need telling.
+      - *Unmeasured on the Note 10+:* its hotspot (Android 12 picks its own subnet; the
+        Tab S4's is `192.168.43.1`), and whether Android 12's limit on an app's child
+        processes ever ends a server left running for days.
+      - *Whether it also pushes.* Two hosts pushing to one device is unguarded today
+        (CLAUDE.md §Gotchas), and a portable one must never prune. Its own `*.sdr/`
+        folders are in no index, but rsync meets them inside any folder it sends: a push
+        from a reader's tree needs `*.sdr/` in the target's `excludes`.
+      - The suite's fake Kobo is `127.0.0.1:2222`, where Termux runs its own sshd: one test
+        (`test_a_deferred_job_starts_when_its_device_answers`) fails there for that reason.
+
 - [x] **Orphan blobs after a pull.** *(Done 2026-09-19.)* This asked for a read-only
       report on the grounds that "a pull that could remove local files is a different and
       much more dangerous thing than the one that exists" — and the answer turned out to

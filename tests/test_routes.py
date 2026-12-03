@@ -902,3 +902,11 @@ async def test_a_file_map_says_yes_or_no_per_device(client, app):
     assert "has it" in rows["kobo"] and "pushed" in rows["kobo"]
     assert "nothing recorded" in rows["phone"]
     assert "cov-bar" not in r.text, "a file is held or not; there is no share to draw"
+
+
+async def test_a_refused_path_comes_back_as_text(client):
+    """The 400 quotes the path it refused, and the path is the request's own `p`."""
+    r = await client.get("/library", params={"p": "<script>alert(1)</script>"})
+    assert r.status_code == 400
+    assert "<script>" not in r.text
+    assert "&lt;script&gt;" in r.text

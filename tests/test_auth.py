@@ -427,3 +427,219 @@ async def test_the_password_is_not_in_a_page(locked):
     # dump of it.
     for path in ("/devices", "/library", "/jobs", "/settings"):
         assert PASSWORD not in (await locked.get(path)).text
+
+
+# --- the guest catalogue -----------------------------------------------------
+#
+# One deliberate hole, opened by a setting (`LIBNODES_GUEST`). What a guest then finds
+# behind it is tests/test_guest.py's; these are about the door: that it is shut until
+# opened, that it opens on the catalogue and nothing beside it, and that opening it never
+# leaves the fleet to the people it was opened for.
+
+GUEST_PATHS = ("/books", "/opds", "/opds/search?q=mars", "/opds/osd",
+               "/books/get/Fiction/Aldiss/White-Mars.epub")
+FLEET_PATHS = ("/devices", "/library", "/jobs", "/settings", "/devices/rows", "/lib/pane")
+
+
+async def test_the_guest_paths_are_closed_until_a_host_opens_them(locked):
+    """Guest is off by default, and off means these are paths like any other."""
+    for path in GUEST_PATHS:
+        r = await locked.get(path)
+        assert r.status_code == 303, path
+        assert r.headers["location"].startswith("/login?next=")
+        r = await locked.get(path, headers={"HX-Request": "true"})
+        assert (r.status_code, r.text) == (401, "")
+    assert (await locked.head(GUEST_PATHS[-1])).status_code == 303
+
+
+async def test_a_guest_reaches_the_catalogue_and_nothing_else(guest_library, serve):
+    client = await serve(guest="true", password=PASSWORD)
+    for path in GUEST_PATHS:
+        assert (await client.get(path)).status_code == 200, path
+
+    for path in FLEET_PATHS:
+        r = await client.get(path)
+        assert r.status_code == 303, path
+        assert r.headers["location"].startswith("/login?next=")
+    assert (await client.get("/jobs/stream")).status_code == 303
+    r = await client.post(
+        "/jobs", data={"device": "kobo", "path": "Fiction"}, headers={"HX-Request": "true"}
+    )
+    assert r.status_code == 401
+    assert (await client.post("/device/kobo/full-sync")).status_code == 303
+    assert client.app.state.lib.store.recent(50) == []
+
+
+async def test_only_a_read_is_let_through_the_guest_door(guest_library, serve):
+    """GET and HEAD. Anything else under /books meets the lock, so a route that one day
+    writes there is closed before anyone remembers to close it."""
+    client = await serve(guest="true", password=PASSWORD)
+    for method in ("POST", "PUT", "PATCH", "DELETE"):
+        for path in ("/books", "/opds", "/books/get/Fiction/Aldiss/White-Mars.epub"):
+            r = await client.request(method, path)
+            assert r.status_code == 303, (method, path)
+            assert r.headers["location"].startswith("/login")
+
+
+def test_the_guest_paths_are_exact_and_their_own_subtrees():
+    from libnodes.auth import is_guest
+
+    for path in ("/books", "/books/get/a/b.epub", "/opds", "/opds/search", "/opds/osd"):
+        assert is_guest(path)
+    for path in ("/booksx", "/books-admin", "/opds-admin", "/opdsx/a", "/book",
+                 "/library", "/devices", "/", "/static/books"):
+        assert not is_guest(path), path
+
+
+async def test_a_path_that_only_starts_like_a_guest_path_is_closed(guest_library, serve):
+    client = await serve(guest="true", password=PASSWORD)
+    for path in ("/booksx", "/books-admin", "/opds-admin"):
+        assert (await client.get(path)).status_code == 303, path
+
+
+async def test_the_bare_address_of_a_guest_host_leads_to_the_catalogue(guest_library, serve):
+    """A friend is given `http://192.168.43.1:8090`, not a path. They came for books, and
+    the login page is a dead end to them. The owner still reaches it: by its own address,
+    or by asking for any page of the fleet's."""
+    client = await serve(guest="true", password=PASSWORD)
+    r = await client.get("/")
+    assert (r.status_code, r.headers["location"]) == (303, "/books")
+    r = await client.get("/devices")
+    assert (r.status_code, r.headers["location"]) == (303, "/login?next=%2Fdevices")
+    assert 'href="/books"' in (await client.get("/login")).text
+
+    # Signed in, the bare address is the fleet's again.
+    await _login(client)
+    r = await client.get("/")
+    assert r.headers["location"] == "/devices"
+
+
+async def test_without_guest_the_login_page_offers_no_catalogue(locked):
+    assert (await locked.get("/")).headers["location"] == "/login?next=%2F"
+    assert "/books" not in (await locked.get("/login")).text
+
+
+async def test_a_signed_in_owner_sees_the_catalogue_as_a_guest_does(guest_library, serve):
+    """Passing the guest door with the session cookie raises no ceiling: the owner
+    checking what guests can see must see exactly that."""
+    client = await serve(guest="true", password=PASSWORD, guest_password="readers")
+    assert (await client.get("/books")).status_code == 401
+    await _login(client)
+    r = await client.get("/books", params={"p": "Science/Physics"})
+    assert r.status_code == 200
+    assert "Feynman.djvu" in r.text
+    assert "Landau" not in r.text
+
+
+async def test_guest_with_no_main_password_closes_the_fleet(guest_library, serve):
+    """With no password LibNodes is open to whoever reaches the port: a decision about a
+    home LAN. A host that turns guest on has said strangers are coming, so the same
+    missing password now shuts the fleet instead of handing it to them."""
+    client = await serve(guest="true")
+    for path in (*FLEET_PATHS, "/jobs/stream", "/fleet/rows"):
+        r = await client.get(path)
+        assert r.status_code == 403, path
+        assert "LIBNODES_PASSWORD" in r.text
+    r = await client.post("/jobs", data={"device": "kobo", "path": "Fiction"})
+    assert r.status_code == 403
+    assert client.app.state.lib.store.recent(50) == []
+
+    assert (await client.get("/books")).status_code == 200
+    assert (await client.get("/books/get/Fiction/Aldiss/White-Mars.epub")).status_code == 200
+    r = await client.get("/")
+    assert (r.status_code, r.headers["location"]) == (303, "/books")
+    assert (await client.get("/healthz")).status_code == 200
+    assert (await client.get("/static/app.css")).status_code == 200
+    # Nothing to sign in to, so nothing offers it.
+    assert "/login" not in (await client.get("/books")).text
+
+
+async def test_no_password_and_no_guest_is_still_open(client):
+    """The other side of the rule above: it changes nothing for a host that never turned
+    guest on. The catalogue is there too -- as everything is, on such a host."""
+    assert (await client.get("/devices")).status_code == 200
+    assert (await client.get("/books")).status_code == 200
+
+
+async def test_a_guest_password_is_asked_for_in_the_way_a_reader_understands(
+    guest_library, serve
+):
+    """HTTP Basic: what KOReader's catalogue dialog sends, and what makes a browser show
+    its own password box. Not the login page -- an OPDS client cannot fill in a form."""
+    client = await serve(guest="true", password=PASSWORD, guest_password="readers")
+    for path in GUEST_PATHS:
+        r = await client.get(path)
+        assert r.status_code == 401, path
+        assert r.headers["www-authenticate"].startswith('Basic realm="')
+        assert r.content == b""
+
+    for path in GUEST_PATHS:
+        r = await client.get(path, auth=("anyone at all", "readers"))
+        assert r.status_code == 200, path
+    r = await client.head(GUEST_PATHS[-1], auth=("", "readers"))
+    assert r.status_code == 200
+
+
+async def test_a_wrong_or_mangled_guest_password_is_refused_not_crashed_on(
+    guest_library, serve
+):
+    client = await serve(guest="true", password=PASSWORD, guest_password="readers")
+    assert (await client.get("/books", auth=("x", "wrong"))).status_code == 401
+    # Not even the owner's: it is a different lock.
+    assert (await client.get("/books", auth=("x", PASSWORD))).status_code == 401
+    for header in (
+        "Basic",
+        "Basic !!!not base64!!!",
+        "Basic " + "//79",  # base64 of bytes that are not UTF-8
+        "Basic cmVhZGVycw==",  # "readers", with no colon before it
+        "Bearer readers",
+        "readers",
+    ):
+        r = await client.get("/books", headers={"Authorization": header})
+        assert r.status_code == 401, header
+        assert "www-authenticate" in r.headers
+
+
+async def test_the_guest_password_opens_nothing_of_the_fleet(guest_library, serve):
+    client = await serve(guest="true", password=PASSWORD, guest_password="readers")
+    for path in FLEET_PATHS:
+        r = await client.get(path, auth=("x", "readers"))
+        assert r.status_code == 303, path
+    r = await client.post("/login", data={"password": "readers"})
+    assert r.status_code == 401
+    assert COOKIE not in r.cookies
+
+
+def test_a_guest_password_may_not_be_the_main_one(settings, monkeypatch):
+    """Handed to every guest, it would be the key to /login."""
+    from libnodes.config import get_settings, reset_caches
+
+    monkeypatch.setenv("LIBNODES_PASSWORD", PASSWORD)
+    monkeypatch.setenv("LIBNODES_GUEST_PASSWORD", PASSWORD)
+    reset_caches()
+    with pytest.raises(ValueError, match="must differ"):
+        get_settings()
+
+    monkeypatch.setenv("LIBNODES_GUEST_PASSWORD", "readers")
+    reset_caches()
+    assert get_settings().guest_password.get_secret_value() == "readers"
+    assert "readers" not in repr(get_settings())
+
+
+def test_basic_auth_is_read_for_its_password_alone():
+    import base64
+
+    from libnodes.auth import basic_password
+
+    def basic(raw: str) -> str:
+        return "Basic " + base64.b64encode(raw.encode()).decode()
+
+    assert basic_password(basic("anyone:readers")) == "readers"
+    assert basic_password(basic(":readers")) == "readers"
+    # Only the first colon divides: a password may hold one.
+    assert basic_password(basic("u:a:b")) == "a:b"
+    assert basic_password(basic("u:пароль")) == "пароль"
+    assert basic_password("basic " + basic("u:p")[6:]) == "p"
+    assert basic_password(None) is None
+    assert basic_password("") is None
+    assert basic_password(basic("no colon")) is None
