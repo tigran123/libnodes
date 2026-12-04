@@ -2,9 +2,10 @@
 
 The guest catalogue (`README.md` §A book for a device nobody registered) served from a
 phone or tablet, over the library on its own card: a browser or KOReader on the same
-Wi-Fi, or on the device's own hotspot, gets any book. Runs under [Termux]. Two devices
-carry it (2026-12-03): a Galaxy Tab S4 (`s4l`, Android 10) and a Note 10+ (`note10`,
-Android 12, a 1 TB card: 20,581 files, 239 GiB).
+Wi-Fi, or on the device's own hotspot, gets any book. Runs under [Termux]. Three devices
+carry it: a Galaxy Tab S4 LTE (`s4l`, Android 10) and a Note 10+ (`note10`, Android 12, a
+1 TB card: 20,581 files, 239 GiB) since 2026-12-03, and a Tab S4 Wi-Fi (`s4w`, Android 10:
+25,355 files, 239 GiB) since 2026-12-04.
 
 [Termux]: https://termux.dev
 
@@ -28,7 +29,7 @@ started.
 
 `status` asks the device for its addresses each time, so run it again after switching
 the hotspot on: the server is bound to every address and answers on the new one without a
-restart. The Tab S4's hotspot is `192.168.43.1`. In KOReader each address is its own
+restart. The Tab S4 LTE's hotspot is `192.168.43.1`. In KOReader each address is its own
 catalogue entry (`http://<address>:8090/opds`, with *Use server filenames* ticked).
 
 ## What it is, and is not
@@ -44,10 +45,10 @@ catalogue entry (`http://<address>:8090/opds`, with *Use server filenames* ticke
 - **Open to every network the device is on while it runs.** A café's Wi-Fi as much as
   the hotspot. `LIBNODES_GUEST_PASSWORD` in the settings file asks readers for a password
   (KOReader's catalogue dialog has the field; a browser prompts); otherwise, `stop` it.
-- **Indexed when asked.** No walk on a timer: 62 s on the Note 10+, 30 s on the Tab S4,
-  every stat a round trip through Android's storage layer. A book copied to the card is
-  not offered until `libnodes reindex`. KOReader's `*.sdr/` folders are never indexed
-  (68 on the Note 10+'s card).
+- **Indexed when asked.** No walk on a timer: 62 s on the Note 10+, 30 and 34 s on the
+  Tab S4s, every stat a round trip through Android's storage layer. A book copied to the
+  card is not offered until `libnodes reindex`. KOReader's `*.sdr/` folders are never
+  indexed (68 on the Note 10+'s card).
 
 ## Setting a device up
 
@@ -56,7 +57,7 @@ workstation can reach it.
 
 1. **The compiled dependencies.** PyPI has an Android wheel for none of the six (asked
    2026-12-03), so they are built once and kept in `~/libnodes-wheels`. Built on the
-   Note 10+ in 20 minutes (`pkg install rust` first) and copied unchanged to the Tab S4:
+   Note 10+ in 20 minutes (`pkg install rust` first) and copied unchanged to both Tab S4s:
    they fit any arm64 Termux with the same Python minor version, 3.14 here. A Termux
    upgrade to another minor means building again.
 
