@@ -125,6 +125,11 @@ listed.
   `test_upstream.py::test_two_pulls_never_run_at_once`, `tests/test_jobs.py`
   `::test_a_push_stopped_while_waiting_behind_a_pull_never_runs`,
   `::test_one_device_runs_one_job_at_a_time`, `::test_a_job_queued_twice_runs_once`.
+- **Only `pull_interval` starts a pull nobody asked for** (`JobRunner.pull_due`, default 0:
+  never). A pull queued, deferred or running holds the next round back, so an upstream that
+  is away has one deferred pull waiting, not one per round.
+  `test_upstream.py::test_a_scheduled_round_pulls_once_from_each_online_upstream`,
+  `::test_an_upstream_that_is_away_gets_one_deferred_pull_not_one_a_round`.
 - **A restart fails running jobs and takes back queued/deferred ones**, argv rebuilt against
   the current devices.yaml (a mode change is refused like a retry).
   `test_jobs.py::test_a_job_waiting_at_a_restart_runs_after_it`,
@@ -387,8 +392,9 @@ device nobody registered. `routes/guest.py`, `opds.py`, `templates/guest.html`.
   931 GB NVMe (Gen2, 430 MB/s). 8090 on `0.0.0.0`, LAN only; urantia-library holds 8000
   behind nginx. It was public for an evening in 2026-08 and withdrawn; read
   `deploy/README.md` before adding any public vhost.
-- The old Pi 3 (`ssh pi`) is stopped and disabled. Starting it again means two hosts can
-  push to one device; nothing in the code prevents that.
+- The old Pi 3 (`ssh pi`) runs the guest catalogue only; its fleet is van, an upstream it
+  pulls from every 30 minutes (`deploy/README.md` §The Pi 3). Giving it a device of pi5's
+  means two hosts can push to one device; nothing in the code prevents that.
 - LibNodes only works at the URL root (absolute template URLs, `asset()`, `OPEN_PATHS`).
 - The `/fleet/*` and `/node/*` 308 redirects (`main.py`) keep stale tabs polling; keep them.
 - `devices.yaml` is hand-edited and hot-reloaded (inotify on the **parent directory**,

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 from concurrent.futures import ThreadPoolExecutor
 
 from .config import DevicesStore, Settings
@@ -17,6 +18,8 @@ from .library import LibraryIndex
 from .manifests import Manifests
 from .scan import Scanner
 from .watch import FileWatcher
+
+log = logging.getLogger(__name__)
 
 
 class AppState:
@@ -46,6 +49,7 @@ class AppState:
         #: tree before the change that prompted the ask -- a pull finishing mid-walk.
         self._reindex_again = False
         self._reindex_loop_task: asyncio.Task | None = None
+        self._pull_loop_task: asyncio.Task | None = None
         self._config_reload_task: asyncio.Task | None = None
 
     # --- reindex ----------------------------------------------------------
@@ -91,6 +95,22 @@ class AppState:
                 raise
             except Exception:  # noqa: BLE001
                 pass
+
+    # --- scheduled pulls --------------------------------------------------
+
+    async def _pull_loop(self) -> None:
+        """Pull from every upstream each `pull_interval`, the first one interval after
+        start, so that a restart is not a pull. Logged, not passed over like the reindex
+        loop's: a round that cannot queue its pull must say so somewhere."""
+        interval = self.settings.pull_interval
+        while True:
+            await asyncio.sleep(interval)
+            try:
+                self.jobs.pull_due()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - one bad round must not end the schedule
+                log.exception("could not queue the scheduled pulls")
 
     # --- devices.yaml -----------------------------------------------------
 
@@ -142,9 +162,14 @@ class AppState:
             self._reindex_loop_task = asyncio.create_task(
                 self._reindex_loop(), name="reindex-loop"
             )
+        if self.settings.pull_interval > 0:
+            self._pull_loop_task = asyncio.create_task(
+                self._pull_loop(), name="pull-loop"
+            )
 
     async def stop(self) -> None:
         for task in (
+            self._pull_loop_task,
             self._reindex_loop_task,
             self._reindex_task,
             self._config_reload_task,

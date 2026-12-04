@@ -16,12 +16,11 @@ blob, 2026-08-19 — against ~210 MB/s before, which is Gen1. That ceiling is th
 tree, so there is nothing to push: edit it, `sudo systemctl restart libnodes`, look at
 `http://pi5:8090/`. `CLAUDE.md` §Commands is the loop.
 
-It was a Raspberry Pi 3 (`ssh pi`, `/home/pi/libnodes`, armv7l, 923 MB) until 2026-08-17.
-That machine is still up and still holds its copy, but its `libnodes` unit is **disabled and
-inactive** and 8090 there is connection-refused — checked 2026-08-19. That is what retires
-the "two instances can reach one fleet" problem, and it retires it as a fact rather than a
-rule: nothing in the code stops two hosts pushing to one device, so if that unit is ever
-started again, drive transfers from one host at a time.
+It was a Raspberry Pi 3 (`ssh pi`) until 2026-08-17. Since 2026-12-04 that machine runs
+LibNodes again, as the guest catalogue alone: its fleet is van, an upstream, which nothing
+will push to, so two hosts still never push to one device. Nothing in the code stops that if
+the Pi 3 is ever given a device of pi5's: drive transfers from one host at a time. See
+§The Pi 3.
 
 ## Restarting
 
@@ -62,6 +61,43 @@ build fails at the push rather than looking fine.
 targets. Note the `uv` paths differ per host: `~/.local/bin/uv` is what `PATH` picks on pi5
 (0.12.5; the root-owned `/usr/local/bin/uv` is older, and is what `LIBNODES_UV` still
 defaults to), and `/home/pi/.local/bin/uv` on the old Pi.
+
+## The Pi 3: the guest catalogue, following van
+
+`ssh pi`, 192.168.1.33, user `pi`: Raspbian 10 (buster, glibc 2.28), armv7l, 923 MB, a 15 GB
+root with almost no room left and a 2.8 TB USB disk at `/ext/disk4`. Since 2026-12-04 it
+serves its own `/Books` to the home LAN as the guest catalogue (§The guest catalogue), and
+keeps that library following van.
+
+- **Settings.** `/etc/default/libnodes` holds `LIBNODES_PASSWORD`, `LIBNODES_GUEST=true`,
+  `LIBNODES_GUEST_CLEARANCE=100` (every book, classified or not), `LIBNODES_GUEST_PASSWORD`
+  and `LIBNODES_PULL_INTERVAL=1800`. The unit is the Pi 3's own, installed since 2026-08:
+  user `pi`, `MemoryMax=320M`, no `LIBNODES_CONCURRENCY`, no `LIBNODES_LOCAL_SERVICE`.
+- **Its fleet is van alone** (`var/devices.yaml`), an upstream reached by its LAN name: `vanf`
+  is pi5's 2.5 Gbps link, which the Pi 3 is not on. It pulls every 30 minutes; a pull with
+  nothing to bring compared the whole library in 12 s there (dry run, 2026-12-04), and the
+  reindex after it takes about 97 s. With no `LIBNODES_LOCAL_SERVICE` a pull brings no
+  catalogue: `lib.db` stays as it was, and each pull's log says so. Not wanted there — at
+  clearance 100 what a guest sees does not depend on it — so a book added since is found by
+  its filename only.
+- **The tree** is `/ext/disk4/work/libnodes`, seen as `/home/pi/libnodes` through an fstab
+  bind mount, because the root has no room for it. A bind mount holds the directory, not its
+  name: recreate the source and the mount goes on showing the deleted one until
+  `sudo umount /home/pi/libnodes && sudo mount /home/pi/libnodes`.
+- **Python 3.14 from uv**, not from source: uv's prebuilt `cpython-3.14-linux-armv7-gnueabihf`
+  in `/ext/disk4/opt/uv-python`, outside uv's default directory, so a venv names its
+  interpreter. `pydantic-core` and `watchfiles` have armv7 wheels; httptools, markupsafe,
+  pyyaml (without libyaml) and uvloop compile, 14 minutes, and their wheels are kept in
+  `/ext/disk4/opt/uv-cache`. The suite passes there in 45 minutes.
+
+Deploying, which carries that cache so a changed `requirements.txt` does not build on the
+full root (`deploy.sh` splices `LIBNODES_UV` into the remote command unquoted). It makes a
+venv only where none exists, from `.python-version`'s 3.12, so the Pi 3's 3.14 stays:
+
+```bash
+LIBNODES_HOST=pi LIBNODES_DEST=/home/pi/libnodes \
+LIBNODES_UV="env UV_CACHE_DIR=/ext/disk4/opt/uv-cache /home/pi/.local/bin/uv" ./deploy/deploy.sh
+```
 
 ## The service, already installed
 
@@ -248,6 +284,7 @@ sets four of them (`LIBRARY_ROOT`, `STATE_DIR`, `CATALOG_DB`, `CONCURRENCY=3`) a
 | `LIBNODES_PROBE_BACKOFF_WATCHED` | `30` | the same ceiling while a Devices page is polling |
 | `LIBNODES_WATCH_WINDOW` | `150` | how long after the last Devices request the fleet still counts as watched — above 60s on purpose, since a backgrounded tab polls only once a minute |
 | `LIBNODES_REINDEX_INTERVAL` | `1800` | seconds; `0` disables the periodic rebuild |
+| `LIBNODES_PULL_INTERVAL` | `0` | seconds between the Pulls the service starts on its own, from every upstream node; `0` never. A pull queued, waiting or running holds the next one back, and an upstream that is not answering gets one deferred pull, which starts when it answers. pi5 does not set it; the Pi 3 sets `1800` |
 | `LIBNODES_PULL_MAX_DELETE` | `1000` | ceiling on what one Pull may prune from **this host's** library. Hitting it is rsync exit 25: nothing further is deleted and the job says to read the dry run. Negative removes the cap; `0` is rsync's own "delete nothing, but exit 25 if anything would have been" |
 | `LIBNODES_LOG_RETENTION` | `200` | job logs kept on disk |
 | `LIBNODES_PASSWORD` | *(empty)* | the shared login password; **empty means no login at all** |
@@ -338,6 +375,10 @@ until then sigmaai.au, the production library other admins upload to, which is n
 `devices.yaml`. Either is ahead of pi5 rather than behind it. Every writing action — Push
 Selected, Full Sync, Replicate, Adopt — refuses such a node at its route *and* in
 `jobs.build_argv` itself, so a code path nobody remembered cannot compose one.
+
+A Pull starts from the node's row, or on a timer where a host sets `LIBNODES_PULL_INTERVAL`
+(`JobRunner.pull_due`): the same job, labelled `(scheduled pull · whole root)`. pi5 does not
+set it; the Pi 3 does (§The Pi 3).
 
 An upstream serves the public, so what it sends is not trusted with this host's own:
 

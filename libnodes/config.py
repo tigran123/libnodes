@@ -124,6 +124,10 @@ class Settings(BaseSettings):
     watch_window: float = 150.0
     reindex_interval: float = 1800.0
     reindex_on_start: bool = True
+    #: Seconds between the pulls this service starts on its own, from every
+    #: `sync_mode: upstream` node (`JobRunner.pull_due`). 0 never: a pull prunes this
+    #: host's library, so a host asks for that by name. The Pi 3 sets 1800.
+    pull_interval: float = 0.0
 
     # --- local services -------------------------------------------------------
     #: The unit **on this host** that reads `catalog_db`, stopped while a pull swaps it and

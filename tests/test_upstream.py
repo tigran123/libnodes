@@ -1383,3 +1383,65 @@ async def test_the_pull_dialog_says_what_a_ready_catalog_changes(client, app, se
     assert "nothing to remove from the upstream" in body
     assert "flock" in body and "pull-incoming" in body
     assert "python3 -c" not in body and "rm -f" not in body, "no command run on the upstream"
+
+
+# ------------------------------------------------------------ scheduled pulls --
+
+
+def _answering(app, device_id: str) -> None:
+    import time
+
+    from libnodes.probe import Reachability
+
+    now = time.time()
+    app.state.lib.probe._slot(device_id).reach = Reachability(
+        state="online", last_ok=now, checked_at=now
+    )
+
+
+def test_a_scheduled_round_pulls_once_from_each_online_upstream(app):
+    """The fixture fleet has a reader and a mirror beside the upstream: neither is pulled
+    from, and nothing is pushed to them."""
+    _answering(app, "source")
+    _answering(app, "kobo")
+    jobs = app.state.lib.jobs
+    (job,) = jobs.pull_due()
+    assert (job.kind, job.device_id, job.state) == ("pull", "source", "queued")
+    assert job.label == "(scheduled pull · whole root)"
+    assert jobs.pull_due() == [], "a pull already queued holds the next round back"
+    assert [j.id for j in jobs.active()] == [job.id]
+
+
+def test_an_upstream_that_is_away_gets_one_deferred_pull_not_one_a_round(app):
+    jobs = app.state.lib.jobs
+    (job,) = jobs.pull_due()
+    assert job.state == "deferred", "the deferred watcher starts it when the node answers"
+    for _ in range(3):
+        assert jobs.pull_due() == []
+    assert [j.id for j in jobs.active()] == [job.id]
+
+
+async def test_a_finished_pull_does_not_hold_the_next_round_back(app, pull_rig):
+    first = await pull_rig.run()
+    assert first.state == "done"
+    _answering(app, "source")
+    (again,) = app.state.lib.jobs.pull_due()
+    assert again.id != first.id and again.state == "queued"
+
+
+async def test_the_service_pulls_on_its_own_only_when_asked(app, settings, monkeypatch):
+    lib = app.state.lib
+    rounds: list[float] = []
+    monkeypatch.setattr(lib.jobs, "pull_due", lambda: rounds.append(1) or [])
+
+    assert settings.pull_interval == 0
+    async with app.router.lifespan_context(app):
+        await asyncio.sleep(0.2)
+        assert lib._pull_loop_task is None
+    assert rounds == []
+
+    settings.pull_interval = 0.05
+    async with app.router.lifespan_context(app):
+        await asyncio.sleep(0.3)
+        assert lib._pull_loop_task is not None
+    assert len(rounds) >= 2

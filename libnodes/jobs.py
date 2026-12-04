@@ -1205,6 +1205,7 @@ class JobRunner:
         *,
         deferred: bool = False,
         dry_run: bool = False,
+        label: str = "(pull · whole root)",
     ) -> Job:
         """Queue a pull from an upstream node.
 
@@ -1218,7 +1219,7 @@ class JobRunner:
             id=0,
             device_id=device.id,
             sources=[device.target.rstrip("/") + "/"],
-            label="(pull · whole root)",
+            label=label,
             # A pull's destination is this host; the dock's arrow reads it.
             dest=f"{str(self.settings.library_root).rstrip('/')}/",
             state="deferred" if deferred else "queued",
@@ -1235,6 +1236,27 @@ class JobRunner:
             self._queue.put_nowait(job.id)
         self._emit(JobEvent("dock"))
         return job
+
+    def pull_due(self) -> list[Job]:
+        """One round of `Settings.pull_interval`: a pull from every upstream node that has
+        none queued, deferred or running.
+
+        Deferred, as the Pull button's is, when the node is not answering: the deferred
+        watcher starts it the moment the node does. And held back while one is live, so
+        an upstream away for a week has one pull waiting for it, not one per round.
+        """
+        busy = {
+            j.device_id for j in self._live.values() if j.kind == "pull" and not j.finished
+        }
+        return [
+            self.submit_pull(
+                device,
+                deferred=not self.probe.status(device.id).online,
+                label="(scheduled pull · whole root)",
+            )
+            for device in self.devices.config.devices
+            if device.is_upstream and device.id not in busy
+        ]
 
     def _estimate(
         self, sources: Sequence[str], *, mirror: bool = False, excludes: Sequence[str] = ()
