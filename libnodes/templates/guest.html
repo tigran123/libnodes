@@ -83,6 +83,9 @@
   <footer class="guest-foot">
     Reading on an e-reader? In KOReader, or any app that reads OPDS catalogues, add
     <span class="guest-url">{{ opds_url }}</span>
+    {#- Only the password is read (auth.basic_password), but a client may send none while
+        its user name field is blank. -#}
+    {%- if asks_password %}, with any user name and this catalogue’s password,{% endif %}
     {# Without it KOReader saves `PDF · 3.5 MB - Name.pdf`: see opds._book. #}
     and in KOReader tick “Use server filenames”, so that a book keeps its name.
   </footer>

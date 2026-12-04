@@ -630,6 +630,42 @@ async def test_the_page_spells_out_the_address_for_a_reader(guest):
     assert '<span class="guest-url">http://test/opds</span>' in (await guest.get("/books")).text
 
 
+@pytest.mark.parametrize(
+    ("reached", "told"),
+    [
+        ("http://192.168.1.33:8090", "http://192.168.1.33:8090/opds"),
+        ("http://192.168.1.33", "http://192.168.1.33/opds"),
+        ("http://[fd00::33]:8090", "http://[fd00::33]:8090/opds"),
+    ],
+)
+async def test_a_reader_is_told_the_address_and_not_the_name_the_browser_used(
+    guest, reached, told
+):
+    """`pi` resolved on the workstation that browsed to it; a Kobo on the same Wi-Fi
+    need not know the name. The socket's own address it can always reach."""
+    page = (await guest.get(f"{reached}/books", headers={"host": "pi:8090"})).text
+    assert f'<span class="guest-url">{told}</span>' in page
+
+
+@pytest.mark.parametrize("reached", ["http://127.0.0.1:8090", "http://[fe80::1]:8090"])
+async def test_an_address_no_reader_could_use_leaves_the_name(guest, reached):
+    """Loopback is a proxy on this host or a curl on it; link-local needs a zone."""
+    page = (await guest.get(f"{reached}/books", headers={"host": "pi:8090"})).text
+    assert '<span class="guest-url">http://pi:8090/opds</span>' in page
+
+
+async def test_a_reader_is_told_to_give_a_user_name_only_where_a_password_is_asked(
+    guest_library, serve
+):
+    unlocked = await serve(guest="true", password=PASSWORD)
+    assert "user name" not in (await unlocked.get("/books")).text
+    locked = await serve(guest="true", password=PASSWORD, guest_password="readers")
+    page = (await locked.get("/books", auth=("", "readers"))).text
+    assert "/opds</span>, with any user name and this catalogue’s password, and" in " ".join(
+        page.split()
+    )
+
+
 # --- only reading ------------------------------------------------------------
 
 

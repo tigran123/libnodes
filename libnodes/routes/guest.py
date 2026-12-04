@@ -25,6 +25,7 @@ and an anonymous one must not hold the event loop the job runner and the dock sh
 
 from __future__ import annotations
 
+import ipaddress
 import re
 import time
 from email.utils import formatdate, parsedate_to_datetime
@@ -239,9 +240,41 @@ def guest_page(request: Request, p: str = "", q: str = "", page: int = 1):
         "page": page,
         "next_href": _page_href(folder.path, q, page + 1) if more else "",
         "back_href": _page_href(folder.path),
-        "opds_url": str(request.base_url).rstrip("/") + opds.ROOT_HREF,
+        "opds_url": _catalogue_address(request),
+        "asks_password": bool(app.settings.guest_password.get_secret_value()),
     }
     return templates.TemplateResponse(request, "guest.html", ctx)
+
+
+def _catalogue_address(request: Request) -> str:
+    """The OPDS root as a reader should be told it: by the address this connection
+    arrived on, not by the name the browser typed.
+
+    A name such as `pi` resolves where the visitor's machine was taught it (a hosts file,
+    the router's DNS), and an e-reader on the same Wi-Fi may never have been; an IP
+    reaches this host from anything on the LAN. uvicorn puts the accepting socket's own
+    address in `scope["server"]`, which is concrete even on a 0.0.0.0 bind. A loopback,
+    link-local or non-IP one (a proxy on this host, a test client) is nothing a reader can
+    use, and the Host header stands.
+    """
+    named = str(request.base_url).rstrip("/") + opds.ROOT_HREF
+    server = request.scope.get("server")
+    if not server:
+        return named
+    try:
+        ip = ipaddress.ip_address(server[0])
+    except ValueError:
+        return named
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    if ip.is_loopback or ip.is_link_local or ip.is_unspecified:
+        return named
+    scheme = request.url.scheme
+    netloc = f"[{ip}]" if ip.version == 6 else str(ip)
+    port = server[1]
+    if port and port != {"http": 80, "https": 443}.get(scheme):
+        netloc += f":{port}"
+    return f"{scheme}://{netloc}{opds.ROOT_HREF}"
 
 
 # --------------------------------------------------------------- download --
