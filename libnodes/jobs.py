@@ -77,7 +77,10 @@ CREATE TABLE IF NOT EXISTS jobs (
   -- Was this push the whole library rather than a selection? Persisted because it is
   -- half of what decides --delete (the device's `prune` is the other half), and `retry`
   -- re-derives from a stored row long after the route that set it ran.
-  full_library INTEGER DEFAULT 0
+  full_library INTEGER DEFAULT 0,
+  -- Started by `pull_interval` rather than by anyone: kept out of the dock. Persisted so a
+  -- scheduled pull taken back after a restart stays out of it too.
+  scheduled   INTEGER DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS ix_jobs_state ON jobs(state);
 """
@@ -241,6 +244,9 @@ class Job:
     #: "push", or "pull" -- six phases, writing into library_root. Persisted for history
     #: and for `retry`.
     kind: JobKind = "push"
+    #: Started by `Settings.pull_interval`, not by a person. Nobody is watching for it, so
+    #: it is listed in the Jobs table only: no dock card, and nothing held once it ends.
+    scheduled: bool = False
 
     # Live-only, never persisted.
     #: The files landed but the catalog beside them was not refreshed; the dock draws amber.
@@ -302,7 +308,8 @@ class JobStore:
                                 ("entries_total", "INTEGER DEFAULT 0"),
                                 ("files_deleted", "INTEGER DEFAULT 0"),
                                 ("bytes_wire", "INTEGER DEFAULT 0"),
-                                ("full_library", "INTEGER DEFAULT 0")):
+                                ("full_library", "INTEGER DEFAULT 0"),
+                                ("scheduled", "INTEGER DEFAULT 0")):
                 if column not in existing:
                     with conn:
                         conn.execute(f"ALTER TABLE jobs ADD COLUMN {column} {ddl}")
@@ -323,8 +330,8 @@ class JobStore:
                 cur = conn.execute(
                     "INSERT INTO jobs (device_id, sources, label, dest, state, "
                     "created_at, files_total, bytes_total, argv, attempt, dry_run, "
-                    "hold, adopt, kind, catalog, full_library) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "hold, adopt, kind, catalog, full_library, scheduled) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         job.device_id,
                         json.dumps(job.sources),
@@ -342,6 +349,7 @@ class JobStore:
                         job.kind,
                         int(job.catalog),
                         int(job.full_library),
+                        int(job.scheduled),
                     ),
                 )
                 job.id = int(cur.lastrowid)
@@ -469,6 +477,7 @@ def _job_from_row(row: sqlite3.Row) -> Job:
         kind=row["kind"] or "push",
         catalog=bool(row["catalog"]),
         full_library=bool(row["full_library"]),
+        scheduled=bool(row["scheduled"]),
     )
 
 
@@ -1089,6 +1098,15 @@ class JobRunner:
         for job_id in [j.id for j in self.settled()]:
             self.dismiss(job_id)
 
+    def _ended(self, job: Job) -> None:
+        """Say that `job` has ended. A scheduled one is let go of at once: it has no dock
+        card for anyone to dismiss, so it would hold its terminal in memory for good, one
+        more each round."""
+        self._emit(JobEvent("done", job.id))
+        if job.scheduled:
+            self._forget(job.id)
+        self._emit(JobEvent("dock"))
+
     def terminal(self, job_id: int) -> list[tuple[str, str]]:
         return list(self._terms.get(job_id, ()))
 
@@ -1206,6 +1224,7 @@ class JobRunner:
         deferred: bool = False,
         dry_run: bool = False,
         label: str = "(pull · whole root)",
+        scheduled: bool = False,
     ) -> Job:
         """Queue a pull from an upstream node.
 
@@ -1227,6 +1246,7 @@ class JobRunner:
             argv=argv,
             dry_run=dry_run,
             kind="pull",
+            scheduled=scheduled,
         )
         self.store.create(job)
         self._live[job.id] = job
@@ -1253,6 +1273,7 @@ class JobRunner:
                 device,
                 deferred=not self.probe.status(device.id).online,
                 label="(scheduled pull · whole root)",
+                scheduled=True,
             )
             for device in self.devices.config.devices
             if device.is_upstream and device.id not in busy
@@ -1293,8 +1314,7 @@ class JobRunner:
             job.state = "aborted"
             job.finished_at = time.time()
             self.store.save(job)
-            self._emit(JobEvent("done", job.id))
-            self._emit(JobEvent("dock"))
+            self._ended(job)
         return job
 
     def dismiss(self, job_id: int) -> None:
@@ -1372,7 +1392,7 @@ class JobRunner:
                     job.error = str(exc)
                     job.finished_at = time.time()
                     self.store.save(job)
-                    self._emit(JobEvent("done", job.id))
+                    self._ended(job)
             finally:
                 self._queue.task_done()
 
@@ -1972,8 +1992,7 @@ class JobRunner:
                     )
 
         self.store.save(job)
-        self._emit(JobEvent("done", job.id))
-        self._emit(JobEvent("dock"))
+        self._ended(job)
         self._prune_logs()
 
     def _retries_for(self, job: Job) -> int:

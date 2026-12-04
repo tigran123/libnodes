@@ -194,7 +194,8 @@ async def test_a_syncing_card_drops_them_too_and_keeps_its_badge(client, app, mo
     dock, which is open whenever anything is running."""
     _wake(app)
     lib = app.state.lib
-    job = SimpleNamespace(id="j1", device_id="kobo", state="running", pct=42.0)
+    job = SimpleNamespace(id="j1", device_id="kobo", state="running", pct=42.0,
+                          scheduled=False)
     monkeypatch.setattr(lib.jobs, "active", lambda: [job])
 
     html = await _grid(client, "actions")

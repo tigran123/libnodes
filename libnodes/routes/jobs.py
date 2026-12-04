@@ -23,13 +23,14 @@ def render(name: str, ctx: dict) -> str:
 
 
 def dock_context(app: AppState) -> dict:
-    cards = app.jobs.active() + app.jobs.settled()
-    running, pending = app.jobs.counts()
+    """The dock: the jobs somebody started. A scheduled pull is in the Jobs table alone
+    (`Job.scheduled`), so the counts here are the cards', not the runner's."""
+    cards = [j for j in app.jobs.active() + app.jobs.settled() if not j.scheduled]
     return {
         "jobs": cards,
         "active_id": cards[-1].id if cards else None,
-        "running": running,
-        "pending": pending,
+        "running": sum(1 for j in cards if j.state == "running"),
+        "pending": sum(1 for j in cards if j.state in ("queued", "deferred")),
         "by_id": app.devices.config.by_id,
         "terminal": app.jobs.terminal,
         "short_path": short_path,
@@ -502,7 +503,8 @@ def _render_event(app: AppState, event: JobEvent) -> dict | None:
         return {"event": "dock", "data": render("dock.html", dock_context(app))}
 
     job = app.jobs.get(event.job_id) if event.job_id else None
-    if job is None:
+    # A scheduled job has no card to swap into: rendering for it is work for nobody.
+    if job is None or job.scheduled:
         return None
     by_id = app.devices.config.by_id
 

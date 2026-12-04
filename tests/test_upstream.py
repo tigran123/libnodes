@@ -723,10 +723,12 @@ def pull_rig(monkeypatch, app, settings, library, tmp_path, trace):
             lambda verb, s: _recorder(tmp_path, trace, verb, codes[verb],
                                       sleep=slow.get(verb, 0)))
 
-    async def run(dry_run: bool = False):
+    async def run(dry_run: bool = False, scheduled: bool = False):
         install()
         lib = app.state.lib
-        job = lib.jobs.submit_pull(_device(app, "source"), dry_run=dry_run)
+        job = lib.jobs.submit_pull(
+            _device(app, "source"), dry_run=dry_run, scheduled=scheduled
+        )
         await lib.jobs._run(job.id)
         return lib.jobs.get(job.id)
 
@@ -1427,6 +1429,61 @@ async def test_a_finished_pull_does_not_hold_the_next_round_back(app, pull_rig):
     _answering(app, "source")
     (again,) = app.state.lib.jobs.pull_due()
     assert again.id != first.id and again.state == "queued"
+
+
+async def test_a_scheduled_pull_is_in_the_jobs_table_and_not_in_the_dock(app):
+    """Nobody pressed anything, so no dock tab opens over every page: the Jobs table lists
+    it. A Pull somebody pressed still gets its card. The flag is stored, so one taken back
+    after a restart (`_readopt` reads the row) stays out of the dock too."""
+    import httpx
+
+    from libnodes.jobs import JobEvent
+    from libnodes.routes.jobs import _render_event
+
+    lib = app.state.lib
+    _answering(app, "source")
+    (scheduled,) = lib.jobs.pull_due()
+    assert scheduled.scheduled and lib.jobs.store.get(scheduled.id).scheduled
+
+    async def views() -> tuple[str, str]:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+            return (await c.get("/jobs/dock")).text, (await c.get("/jobs/rows")).text
+
+    dock, rows = await views()
+    assert f"active={scheduled.id}" not in dock and 'data-dock-full' not in dock
+    assert f"/jobs/{scheduled.id}" in rows
+    assert _render_event(lib, JobEvent("progress", scheduled.id)) is None
+
+    pressed = lib.jobs.submit_pull(_device(app, "source"))
+    assert not pressed.scheduled
+    dock, rows = await views()
+    assert f"active={pressed.id}" in dock and f"active={scheduled.id}" not in dock
+    assert f"/jobs/{scheduled.id}" in rows and f"/jobs/{pressed.id}" in rows
+    assert _render_event(lib, JobEvent("progress", pressed.id)) is not None
+
+
+async def test_a_scheduled_pull_is_let_go_of_when_it_ends(app, pull_rig):
+    """With no card, nobody dismisses it: kept, every round would leave one more job and
+    its terminal in memory for good. History keeps it."""
+    jobs = app.state.lib.jobs
+    ended = await pull_rig.run(scheduled=True)
+    assert (ended.state, ended.scheduled) == ("done", True)
+    assert ended.id not in jobs._live and ended.id not in jobs._terms
+    assert ended.id in [j.id for j in jobs.recent()]
+
+    pressed = await pull_rig.run()
+    assert [j.id for j in jobs.settled()] == [pressed.id], "a pressed Pull awaits Dismiss"
+
+
+async def test_an_aborted_scheduled_pull_is_let_go_of_too(app):
+    jobs = app.state.lib.jobs
+    (job,) = jobs.pull_due()
+    assert job.state == "deferred"
+    await jobs.abort(job.id)
+    assert job.id not in jobs._live and jobs.store.get(job.id).state == "aborted"
+    (again,) = jobs.pull_due()
+    assert again.id != job.id
 
 
 async def test_the_service_pulls_on_its_own_only_when_asked(app, settings, monkeypatch):

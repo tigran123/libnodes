@@ -71,10 +71,10 @@ keeps that library following van.
 
 - **Settings.** `/etc/default/libnodes` holds `LIBNODES_PASSWORD`, `LIBNODES_GUEST=true`,
   `LIBNODES_GUEST_CLEARANCE=100` (every book, classified or not), `LIBNODES_GUEST_PASSWORD`
-  and `LIBNODES_PULL_INTERVAL=1800`. The unit is the Pi 3's own, installed since 2026-08:
+  and `LIBNODES_PULL_INTERVAL=3600`. The unit is the Pi 3's own, installed since 2026-08:
   user `pi`, `MemoryMax=320M`, no `LIBNODES_CONCURRENCY`, no `LIBNODES_LOCAL_SERVICE`.
 - **Its fleet is van alone** (`var/devices.yaml`), an upstream reached by its LAN name: `vanf`
-  is pi5's 2.5 Gbps link, which the Pi 3 is not on. It pulls every 30 minutes; a pull with
+  is pi5's 2.5 Gbps link, which the Pi 3 is not on. It pulls every hour; a pull with
   nothing to bring compared the whole library in 12 s there (dry run, 2026-12-04), and the
   reindex after it takes about 97 s. With no `LIBNODES_LOCAL_SERVICE` a pull brings no
   catalogue: `lib.db` stays as it was, and each pull's log says so. Not wanted there — at
@@ -284,7 +284,7 @@ sets four of them (`LIBRARY_ROOT`, `STATE_DIR`, `CATALOG_DB`, `CONCURRENCY=3`) a
 | `LIBNODES_PROBE_BACKOFF_WATCHED` | `30` | the same ceiling while a Devices page is polling |
 | `LIBNODES_WATCH_WINDOW` | `150` | how long after the last Devices request the fleet still counts as watched — above 60s on purpose, since a backgrounded tab polls only once a minute |
 | `LIBNODES_REINDEX_INTERVAL` | `1800` | seconds; `0` disables the periodic rebuild |
-| `LIBNODES_PULL_INTERVAL` | `0` | seconds between the Pulls the service starts on its own, from every upstream node; `0` never. A pull queued, waiting or running holds the next one back, and an upstream that is not answering gets one deferred pull, which starts when it answers. pi5 does not set it; the Pi 3 sets `1800` |
+| `LIBNODES_PULL_INTERVAL` | `0` | seconds between the Pulls the service starts on its own, from every upstream node; `0` never. A pull queued, waiting or running holds the next one back, and an upstream that is not answering gets one deferred pull, which starts when it answers. pi5 does not set it; the Pi 3 sets `3600` |
 | `LIBNODES_PULL_MAX_DELETE` | `1000` | ceiling on what one Pull may prune from **this host's** library. Hitting it is rsync exit 25: nothing further is deleted and the job says to read the dry run. Negative removes the cap; `0` is rsync's own "delete nothing, but exit 25 if anything would have been" |
 | `LIBNODES_LOG_RETENTION` | `200` | job logs kept on disk |
 | `LIBNODES_PASSWORD` | *(empty)* | the shared login password; **empty means no login at all** |
@@ -377,8 +377,9 @@ Selected, Full Sync, Replicate, Adopt — refuses such a node at its route *and*
 `jobs.build_argv` itself, so a code path nobody remembered cannot compose one.
 
 A Pull starts from the node's row, or on a timer where a host sets `LIBNODES_PULL_INTERVAL`
-(`JobRunner.pull_due`): the same job, labelled `(scheduled pull · whole root)`. pi5 does not
-set it; the Pi 3 does (§The Pi 3).
+(`JobRunner.pull_due`): the same job, labelled `(scheduled pull · whole root)`, which
+opens no dock card — nobody pressed anything — and is followed in the Jobs table. pi5 does
+not set it; the Pi 3 does (§The Pi 3).
 
 An upstream serves the public, so what it sends is not trusted with this host's own:
 

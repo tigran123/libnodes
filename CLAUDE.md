@@ -127,9 +127,13 @@ listed.
   `::test_one_device_runs_one_job_at_a_time`, `::test_a_job_queued_twice_runs_once`.
 - **Only `pull_interval` starts a pull nobody asked for** (`JobRunner.pull_due`, default 0:
   never). A pull queued, deferred or running holds the next round back, so an upstream that
-  is away has one deferred pull waiting, not one per round.
+  is away has one deferred pull waiting, not one per round. Such a pull is `Job.scheduled`
+  (stored): never in the dock, only in the Jobs table, and let go of from memory the moment
+  it ends (`JobRunner._ended`), since nobody will dismiss it.
   `test_upstream.py::test_a_scheduled_round_pulls_once_from_each_online_upstream`,
-  `::test_an_upstream_that_is_away_gets_one_deferred_pull_not_one_a_round`.
+  `::test_an_upstream_that_is_away_gets_one_deferred_pull_not_one_a_round`,
+  `::test_a_scheduled_pull_is_in_the_jobs_table_and_not_in_the_dock`,
+  `::test_a_scheduled_pull_is_let_go_of_when_it_ends`.
 - **A restart fails running jobs and takes back queued/deferred ones**, argv rebuilt against
   the current devices.yaml (a mode change is refused like a retry).
   `test_jobs.py::test_a_job_waiting_at_a_restart_runs_after_it`,
@@ -393,7 +397,7 @@ device nobody registered. `routes/guest.py`, `opds.py`, `templates/guest.html`.
   behind nginx. It was public for an evening in 2026-08 and withdrawn; read
   `deploy/README.md` before adding any public vhost.
 - The old Pi 3 (`ssh pi`) runs the guest catalogue only; its fleet is van, an upstream it
-  pulls from every 30 minutes (`deploy/README.md` §The Pi 3). Giving it a device of pi5's
+  pulls from hourly (`deploy/README.md` §The Pi 3). Giving it a device of pi5's
   means two hosts can push to one device; nothing in the code prevents that.
 - LibNodes only works at the URL root (absolute template URLs, `asset()`, `OPEN_PATHS`).
 - The `/fleet/*` and `/node/*` 308 redirects (`main.py`) keep stale tabs polling; keep them.

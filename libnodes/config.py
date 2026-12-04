@@ -126,7 +126,7 @@ class Settings(BaseSettings):
     reindex_on_start: bool = True
     #: Seconds between the pulls this service starts on its own, from every
     #: `sync_mode: upstream` node (`JobRunner.pull_due`). 0 never: a pull prunes this
-    #: host's library, so a host asks for that by name. The Pi 3 sets 1800.
+    #: host's library, so a host asks for that by name. The Pi 3 sets 3600.
     pull_interval: float = 0.0
 
     # --- local services -------------------------------------------------------
