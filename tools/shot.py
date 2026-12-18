@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
 """Photograph — and interrogate — the running UI on a host with no display.
 
-pi5 is the dev box now, over ssh, with no X and no Wayland. This is therefore the only way
-anyone sees the UI, so it has to answer both halves of the §Conventions rule "when a change
-is visual, assert on computed style or a screenshot": it writes a PNG *and* it can run JS in
-the page and print what `getComputedStyle` says.
+pi5, where the service runs, has no X and no Wayland, and an agent changing the code has no
+screen anywhere. This is therefore the only way an agent sees the UI, so it has to answer
+both halves of the §Conventions rule "when a change is visual, assert on computed style or a
+screenshot": it writes a PNG *and* it can run JS in the page and print what
+`getComputedStyle` says.
+
+It runs the same on super, where the code is written, as on pi5: it photographs the service
+at `http://pi5:8090` (a name both resolve) unless `LIBNODES_SHOT_BASE` names another, and it
+drives whichever of `BROWSERS` is installed (pi5 has chromium, super google-chrome) unless
+`CHROMIUM` names one.
 
 Run it through the venv, which is where `websockets` lives (it arrives with
 `uvicorn[standard]`, so this adds no dependency):
@@ -55,6 +61,19 @@ from websockets.sync.client import connect
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 PASSWORD_FILE = Path.home() / ".config" / "libnodes" / "shot-password"
+DEFAULT_BASE = "http://pi5:8090"
+#: Tried in order. Each speaks the same DevTools protocol and takes the same flags.
+BROWSERS = ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable")
+
+
+def browser() -> str:
+    """$CHROMIUM if set, else the first of `BROWSERS` on PATH."""
+    if named := os.environ.get("CHROMIUM"):
+        return named
+    for name in BROWSERS:
+        if shutil.which(name):
+            return name
+    sys.exit(f"no browser: none of {', '.join(BROWSERS)} is on PATH (or set CHROMIUM)")
 
 # Measured on pi5, 2026-08-19: the same screenshot takes 25.7 s with Chromium's default
 # profile and 0.7 s with these. The load-bearing one is --user-data-dir; with the shared
@@ -100,7 +119,7 @@ class Browser:
         # number behind. Deleting it first is what makes the wait below mean "this one is up".
         (self.profile / "DevToolsActivePort").unlink(missing_ok=True)
         self.proc = subprocess.Popen(
-            [os.environ.get("CHROMIUM", "chromium"), *FLAGS,
+            [browser(), *FLAGS,
              f"--user-data-dir={self.profile}",
              # Port 0, not a fixed number: two shots running at once must not collide, and
              # the real port comes back in DevToolsActivePort.
@@ -224,7 +243,7 @@ def main() -> int:
         slug = args.path.strip("/").replace("/", "-") or "root"
         args.out = str(PROJECT_ROOT / "shots" / f"{slug}.png")
 
-    base = os.environ.get("LIBNODES_SHOT_BASE", "http://127.0.0.1:8090").rstrip("/")
+    base = os.environ.get("LIBNODES_SHOT_BASE", DEFAULT_BASE).rstrip("/")
     url = args.path if args.path.startswith("http") else f"{base}/{args.path.lstrip('/')}"
     width, _, height = args.size.partition("x")
     # Under var/, which is gitignored and per-machine — and kept rather than made temporary,

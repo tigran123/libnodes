@@ -14,12 +14,13 @@ FastAPI + Jinja2 + HTMX. No client framework, no build step, no Node, no ORM.
 ```bash
 uv pip sync requirements-dev.txt
 uv run pytest
-sudo systemctl restart libnodes                # then http://pi5:8090/devices
+git push && ssh pi5 'cd ~/libnodes && git pull --ff-only && sudo systemctl restart libnodes'
+# then http://pi5:8090/devices
 ```
 
-Development happens on the Pi itself, in the tree the service runs from, so there is no
-deploy step and no dev server — see [`deploy/README.md`](deploy/README.md) for the host, and
-`CLAUDE.md` for the loop.
+Development happens on a workstation; the service runs on pi5 from a git checkout of the same
+repository, so going live is a push, a pull there and a restart. There is no dev server — see
+[`deploy/README.md`](deploy/README.md) for the host, and `CLAUDE.md` for the loop.
 
 ## What it looks like
 

@@ -4,15 +4,20 @@
 #   LIBNODES_HOST=somehost ./deploy/deploy.sh
 #   LIBNODES_HOST=somehost ./deploy/deploy.sh --no-restart
 #
-# Development happens on pi5 itself now, in the tree the service runs from, so there is
-# nothing to deploy there: edit, `sudo systemctl restart libnodes`, look. Run with the
-# default target on pi5 this script refuses — see the guard below.
+# For a host that is not a git checkout: the Pi 3 (deploy/README.md §The Pi 3). pi5 is a
+# checkout of the same origin, updated with `git pull --ff-only` and a restart (CLAUDE.md
+# §Commands): this rsync --delete over it would remove its git-ignored shots/, leave its tree
+# out of step with its commit, and `uv pip sync requirements.txt` would strip pytest and ruff
+# from its venv. So there is no default host, and a target that is a git checkout is
+# refused: see the guards below.
 #
 # Deliberately does NOT sync var/ (index, jobs, manifests, logs, devices.yaml) or .venv —
 # a venv is per-architecture and the target builds its own.
 set -euo pipefail
 
-HOST="${LIBNODES_HOST:-pi5}"
+# No default. It was pi5, and once development moved to the workstation a forgotten
+# LIBNODES_HOST became a deploy over pi5's checkout that nothing refused.
+HOST="${LIBNODES_HOST:-}"
 DEST="${LIBNODES_DEST:-/home/tigran/libnodes}"
 UV="${LIBNODES_UV:-/usr/local/bin/uv}"
 PORT="${LIBNODES_PORT:-8090}"   # nginx owns 80/443 on pi5; urantia-library owns 8000
@@ -24,15 +29,20 @@ case "${1:-}" in
     "")           ;;
     --no-restart) RESTART=0 ;;
     *)
-        echo "usage: $(basename "$0") [--no-restart]" >&2
+        echo "usage: LIBNODES_HOST=host [LIBNODES_DEST=path] $(basename "$0") [--no-restart]" >&2
         exit 2
         ;;
 esac
+if [[ -z "$HOST" ]]; then
+    echo "usage: LIBNODES_HOST=host [LIBNODES_DEST=path] $(basename "$0") [--no-restart]" >&2
+    echo "       there is no default host: name the one to deploy to" >&2
+    exit 2
+fi
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-# Refuse to deploy this tree onto itself. pi5 is both the dev box and the deployment, so the
-# default target IS this machine, and the reflex `./deploy/deploy.sh` became a same-path
+# Refuse to deploy this tree onto itself. While pi5 was both the dev box and the deployment
+# the default target WAS this machine, and the reflex `./deploy/deploy.sh` became a same-path
 # rsync --delete against a live tree while the service ran out of it. Today the excludes
 # happen to protect var/, tests/ and .venv/ from that deletion; one edit to the exclude list
 # is all that stands between a self-run and losing local state, which is why this is a guard
@@ -54,6 +64,22 @@ There is nothing to deploy here — the service runs from this tree. To pick up 
 To deploy elsewhere, name the host:
 
     LIBNODES_HOST=otherhost LIBNODES_DEST=/path/to/libnodes $(basename "$0")
+EOF
+    exit 2
+fi
+
+# Refuse a git checkout. Such a tree is updated with `git pull` (pi5's is); this rsync would
+# overwrite it with whatever the local working tree holds, uncommitted work included, delete
+# what git ignores there (shots/) and sync its venv without the dev tools. Asked of the far
+# end, so it holds however the host is named. An ssh that fails here fails again at the
+# writability check below, which says why.
+if ssh -o BatchMode=yes "$HOST" "test -e $DEST/.git" 2>/dev/null; then
+    cat >&2 <<EOF
+refusing: $HOST:$DEST is a git checkout, which is updated with git, not deployed over:
+
+    ssh $HOST 'cd $DEST && git pull --ff-only'
+
+then restart the service there (CLAUDE.md §Commands).
 EOF
     exit 2
 fi

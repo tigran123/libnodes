@@ -12,33 +12,49 @@ with its measurement, lives once, in the docstring or comment at that code. Read
 
 ## Commands
 
-You are working **on pi5**, in the tree the service runs from. Edit, restart, look.
+You are working **on `super`**, the workstation, in a git checkout. The service runs on
+**pi5**, from its own checkout of the same `origin`, so nothing is live until it has been
+committed, pushed and pulled there. Edit and test here; push, pull, restart, look.
 
 ```bash
 uv pip sync requirements-dev.txt        # uv, not pip. ~/.local/bin/uv is the one PATH picks
-uv run pytest                           # ~880 tests, ~35 s on pi5, no network
+uv run pytest                           # ~900 tests, ~35 s on super or pi5, no network
 uv run pytest tests/test_jobs.py::test_name -x
 uv run ruff check .                     # lint (ruff.toml); tests/test_lint.py runs it too
-sudo systemctl restart libnodes         # ~1 s, no password (/etc/sudoers.d/libnodes). stop/start
+
+# Going live, once pushed:
+ssh pi5 'cd ~/libnodes && git pull --ff-only'  # and `uv pip sync requirements-dev.txt`
+                                        # there too, when the requirements changed
+ssh pi5 sudo systemctl restart libnodes # ~1 s, no password (/etc/sudoers.d/libnodes). stop/start
                                         # are allowed too, but a stop leaves the fleet UI down: ask
-curl -s localhost:8090/healthz
-journalctl -u libnodes -f
-uv run tools/shot.py /devices shots/devices.png     # the only way to see the UI: no display
+curl -s pi5:8090/healthz
+ssh pi5 journalctl -u libnodes -f
+uv run tools/shot.py /devices shots/devices.png     # pi5's UI, photographed from here
 ```
 
-No dev-server line, deliberately. `uvicorn --reload` defaults to 8000, which urantia-library
-owns; 8090 is the service's; and a second process in this tree would share the live `var/`.
-Run a second instance only with **both** `--port` and `LIBNODES_STATE_DIR` pointed elsewhere
-(8080/8081 and a copy of `var/` in a scratch dir work well for before/after comparisons).
-`tools/shot.py` needs `LIBNODES_SHOT_PASSWORD` or `~/.config/libnodes/shot-password` to get
-past the login card; `LIBNODES_SHOT_BASE` points it at another port.
+No dev-server line, deliberately. A server on super shows neither the fleet nor pi5's
+library: its `var/devices.yaml` is a stale three-device seed, and its `/Books` keeps its own
+`lib.db`. To look at uncommitted work, run a second instance **on pi5** from a scratch copy
+of the tree (rsync it there, run it with pi5's `.venv/bin/python`), with **both** `--port`
+and `LIBNODES_STATE_DIR` pointed away from the service's: 8090 is the service's, 8000
+urantia-library's, and a second process in pi5's own tree would share the live `var/`.
+8080/8081 and a copy of `var/` in a scratch dir work well for before/after comparisons.
 
-`deploy/deploy.sh` is for some *other* host; run here it refuses.
+`tools/shot.py` is how an agent sees the UI; a person opens `http://pi5:8090/`. It runs the
+same on super and pi5: it photographs `http://pi5:8090` and logs in with
+`~/.config/libnodes/shot-password`, which both hosts hold (or `LIBNODES_SHOT_PASSWORD`).
+`LIBNODES_SHOT_BASE` points it at a scratch instance.
+
+`deploy/deploy.sh` is for a host that is not a git checkout (the Pi 3). It has no default
+host, and it refuses a target holding `.git`, so it cannot be pointed at pi5: its
+`rsync --delete` would remove pi5's git-ignored `shots/`, and its `uv pip sync
+requirements.txt` would strip pytest and ruff from the venv.
 
 Dependencies live in `requirements.in` / `requirements-dev.in`, compiled with
 `uv pip compile requirements.in -o requirements.txt` (and the same for `-dev`). Never
-hand-edit the `.txt` files. `uv pip sync requirements-dev.txt` is safe against the running
-service: the dev file includes `requirements.in`, so it cannot drop `uvloop`/`httptools`.
+hand-edit the `.txt` files. On pi5, `uv pip sync requirements-dev.txt` is safe against the
+running service: the dev file includes `requirements.in`, so it cannot drop
+`uvloop`/`httptools`.
 
 ## Invariants that break silently
 
@@ -386,19 +402,20 @@ device nobody registered. `routes/guest.py`, `opds.py`, `templates/guest.html`.
 
 ## Gotchas
 
-- `var/` is **live state** the service holds open (index, jobs, manifests, probe.json,
-  logs, `devices.yaml`). Never delete it, never commit it. `var/shot-profile/` holds
-  `shot.py`'s login cookie.
-- `.venv/` is what the unit executes. A sync that dropped a runtime dependency takes the fleet
-  down at the next restart.
+- pi5's `var/` is **live state** the service holds open (index, jobs, manifests, probe.json,
+  logs, `devices.yaml`). Never delete it, never commit it. For anything about the fleet,
+  its jobs or its manifests, read pi5's (`sqlite3 -readonly`): super's `var/` is not the
+  fleet. `var/shot-profile/` holds `shot.py`'s login cookie.
+- pi5's `.venv/` is what the unit executes. A sync that dropped a runtime dependency takes the
+  fleet down at the next restart.
 - `design_handoff_libnodes/` is gitignored and consumed; do not add it back.
-- **pi5 is the dev box and the deployment.** 192.168.1.32, aarch64, Debian 13, `/Books` on a
-  931 GB NVMe (Gen2, 430 MB/s). 8090 on `0.0.0.0`, LAN only; urantia-library holds 8000
-  behind nginx. It was public for an evening in 2026-08 and withdrawn; read
-  `deploy/README.md` before adding any public vhost.
+- **pi5 is the deployment; super is where the code is written.** pi5 is 192.168.1.32,
+  aarch64, Debian 13, `/Books` on a 931 GB NVMe (Gen2, 430 MB/s). 8090 on `0.0.0.0`, LAN
+  only. It was public for an evening in 2026-08 and withdrawn; read `deploy/README.md`
+  before adding any public vhost.
 - The old Pi 3 (`ssh pi`) runs the guest catalogue only; its fleet is van, an upstream it
-  pulls from hourly (`deploy/README.md` §The Pi 3). Giving it a device of pi5's
-  means two hosts can push to one device; nothing in the code prevents that.
+  pulls from every four hours, as pi5 does (`deploy/README.md` §The Pi 3). Giving it a
+  device of pi5's means two hosts can push to one device; nothing in the code prevents that.
 - LibNodes only works at the URL root (absolute template URLs, `asset()`, `OPEN_PATHS`).
 - The `/fleet/*` and `/node/*` 308 redirects (`main.py`) keep stale tabs polling; keep them.
 - `devices.yaml` is hand-edited and hot-reloaded (inotify on the **parent directory**,

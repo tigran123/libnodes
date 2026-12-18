@@ -12,9 +12,13 @@ offers the one lane). Measured **430 MB/s** sequential — `dd iflag=direct` on 
 blob, 2026-08-19 — against ~210 MB/s before, which is Gen1. That ceiling is the reason
 `LIBNODES_CONCURRENCY=3` is safe here at all; see §pi5 resource notes.
 
-**This is also where development happens.** The tree the service execs *is* the working
-tree, so there is nothing to push: edit it, `sudo systemctl restart libnodes`, look at
-`http://pi5:8090/`. `CLAUDE.md` §Commands is the loop.
+**Development happens on the workstation (`super`), not here.** The tree the service execs is
+a git checkout of the same `origin`, so going live is a push from there, then here
+`git pull --ff-only`, `sudo systemctl restart libnodes` and a look at `http://pi5:8090/` —
+plus `uv pip sync requirements-dev.txt` when the requirements changed. `CLAUDE.md`
+§Commands is the loop. `deploy.sh` refuses this host, as it refuses any git checkout: it
+would rsync over the checkout, delete the git-ignored `shots/` and strip pytest and ruff
+from the venv.
 
 It was a Raspberry Pi 3 (`ssh pi`) until 2026-08-17. Since 2026-12-04 that machine runs
 LibNodes again, as the guest catalogue alone: its fleet is van, an upstream, which nothing
@@ -50,17 +54,20 @@ list that could drop `uvloop` or `httptools`.
 
 ## Deploying somewhere else
 
-`./deploy/deploy.sh` is still here, but it is now only for pushing this tree to a
-*different* host. Run on pi5 it refuses: its own target is this tree, and it syncs with
-`--delete`. It syncs the source (excluding `var/`, `.venv/`, `tests/`,
+`./deploy/deploy.sh` is for a host whose tree is not a git checkout — today the Pi 3. It
+syncs the source with `--delete` (excluding `var/`, `.venv/`, `tests/`,
 `design_handoff_libnodes/`), runs `uv pip sync requirements.txt` there, restarts the service
 if the unit is installed, then polls `/healthz` for 30 s so a push that starts a broken
 build fails at the push rather than looking fine.
 
-`LIBNODES_HOST`, `LIBNODES_DEST`, `LIBNODES_UV` and `LIBNODES_PORT` override the four
-targets. Note the `uv` paths differ per host: `~/.local/bin/uv` is what `PATH` picks on pi5
-(0.12.5; the root-owned `/usr/local/bin/uv` is older, and is what `LIBNODES_UV` still
-defaults to), and `/home/pi/.local/bin/uv` on the old Pi.
+It refuses three targets before it writes anything: none at all (there is no default host),
+the tree it is run from, and any tree holding `.git`, which is how pi5 is kept out however
+it is named. A checkout is updated with `git pull --ff-only` and a restart instead.
+
+`LIBNODES_HOST` is required; `LIBNODES_DEST`, `LIBNODES_UV` and `LIBNODES_PORT` override
+the other three targets. Note the `uv` paths differ per host: `~/.local/bin/uv` is what
+`PATH` picks on pi5 (0.12.5; the root-owned `/usr/local/bin/uv` is older, and is what
+`LIBNODES_UV` still defaults to), and `/home/pi/.local/bin/uv` on the old Pi.
 
 ## The Pi 3: the guest catalogue, following van
 
@@ -152,13 +159,15 @@ pi5's public key is installed on every registered node. Host keys are not pre-se
 
 ## Looking at the UI on a host with no display
 
-pi5 has no X and no Wayland session, and development happens over ssh — so nobody, human or
-agent, sees the UI by opening a window here. Two ways it gets seen:
+pi5 has no X and no Wayland session, so nobody sees the UI by opening a window here. Two ways
+it gets seen:
 
 - **From your own machine**, `http://pi5:8090/` over the LAN. This is the real thing, and the
   password applies.
 - **`tools/shot.py`**, which drives the installed chromium (151.0.7922.137) headless over the
-  DevTools protocol and writes a PNG — or answers a question about the rendered page:
+  DevTools protocol and writes a PNG — or answers a question about the rendered page. It
+  runs the same here and on super (whose browser is google-chrome), and photographs
+  `http://pi5:8090` from either:
 
 ```bash
 uv run tools/shot.py /devices                              # writes shots/devices.png
@@ -188,10 +197,11 @@ the load event, because every page here finishes assembling itself over HTMX. An
 CDP rather than `chromium --headless --screenshot=…`, because the one-liner can neither carry
 a login cookie nor report a computed style.
 
-The password: `$LIBNODES_SHOT_PASSWORD`, or `~/.config/libnodes/shot-password` (mode 600),
-neither of which is in the tree. It logs in by filling the real form once; `remember` is
-checked by default and `LIBNODES_SESSION_DAYS` is 30, so the profile's cookie then serves for
-a month. With no password available it still runs and photographs the login card.
+The password: `$LIBNODES_SHOT_PASSWORD`, or `~/.config/libnodes/shot-password` (mode 600,
+on pi5 and on super alike), neither of which is in the tree. It logs in by filling the real
+form once; `remember` is checked by default and `LIBNODES_SESSION_DAYS` is 30, so the
+profile's cookie then serves for a month. With no password available it still runs and
+photographs the login card.
 
 ## There is no reverse proxy, and that is the decision
 
