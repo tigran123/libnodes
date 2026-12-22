@@ -381,9 +381,9 @@ was) and not in the job history. The requests are in the journal, as every reque
 
 `sync_mode: upstream` (`var/devices.yaml`) makes a node a **pull source and never a push
 target**. There is one: since 2026-11-30 van, over the 2.5 Gbps link (`host: vanf`), and
-since 2026-12-22 a library of its own (`ulib.ddns.net`), which admins upload to; until
-then it was a mirror of the one on the VPS, `ulib.sigmaai.au`, which was the upstream
-before it, is out of `devices.yaml`, and has nothing to do with van's or with pi5's now.
+since 2026-12-22 the library itself (`ulib.ddns.net`), which admins upload to; until then
+it was a mirror of the one on the VPS, `ulib.sigmaai.au`, which was the upstream before it
+and is no more.
 The upstream is ahead of pi5 rather than behind it. Every writing action — Push
 Selected, Full Sync, Replicate, Adopt — refuses such a node at its route *and* in
 `jobs.build_argv` itself, so a code path nobody remembered cannot compose one.
@@ -404,8 +404,7 @@ there are, `(N skipped)`.
 
 A book uploaded to van is on pi5 at its next Pull, its title perhaps at the one after (van
 makes its catalog every 20 minutes), and on a mirror at the Replicate after that: a
-Replicate sends pi5's own tree, so one run before the Pull finds nothing to send. A book
-uploaded to `ulib.sigmaai.au` does not come at all.
+Replicate sends pi5's own tree, so one run before the Pull finds nothing to send.
 
 An upstream serves the public, so what it sends is not trusted with this host's own:
 
