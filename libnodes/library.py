@@ -702,9 +702,7 @@ def _blob_of(dir_entry: os.DirEntry) -> str | None:
 
 def _vault_target(path: str, vault: str) -> str | None:
     """The blob in `vault` the symlink at `path` leads to, by its own words, or None.
-    Lexical, as the library itself reads its links (urantia-library's
-    `replica.Mirror.vault_link`), so a link that only reaches the vault through another
-    link does not count."""
+    Lexical, so a link that only reaches the vault through another link does not count."""
     try:
         target = os.readlink(path)
     except OSError:

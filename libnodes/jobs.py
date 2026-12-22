@@ -150,13 +150,13 @@ BASE_FLAGS = ["-a", "-O", "--partial", "-L", "-R"]
 #: --safe-links: an upstream serves the public, so a link it sends that is absolute or
 #: climbs out of the tree is not made here, where a push's -L would read this host's own
 #: file through it. Costs nothing: every book is a relative link into the vault (20,887 of
-#: 20,887 on the mirror at home, 2026-11-30, but two of tigran's own beside the library,
+#: 20,887 on van, 2026-11-30, but two of tigran's own beside the library,
 #: which PULL_BOUNDARY holds back). The index keeps the narrower rule (`library._walk`).
 PULL_FLAGS = ["-a", "-O", "--partial-dir=.rsync-partial", "--safe-links"]
 
 #: How long a pull's far end waits for the upstream's own writer to let go of `pull_lock`.
-#: The mirror's job holds it two seconds when nothing changed, minutes when it fetches
-#: books; past this the pull fails, loudly, and changes nothing.
+#: Nobody holds van's now (its refresh job did, for minutes when it fetched books, until
+#: 2026-12-22); past this the pull fails, loudly, and changes nothing.
 PULL_LOCK_WAIT = 900
 
 #: How often a progress line is kept in the *log* (the dock still gets every one). progress2

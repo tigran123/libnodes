@@ -383,8 +383,9 @@ devices:
     # its target: the pull fetches it and runs nothing there. Without it, a Pull snapshots
     # the upstream's live catalog, which must then hold no account to be taken.
     # catalog_file: .data/db/catalog.db
-    # Optional. A lock its own writer takes: the pull's far end holds it shared while it
-    # reads, so the tree never arrives half changed.
+    # Optional. A file under its target that the pull's far end holds shared while it
+    # reads: a writer there that locks it is waited for, and a file that is not there (the
+    # upstream's disk not mounted) fails the pull before it deletes anything here.
     # pull_lock: .data/db/replica.lock
 """
 

@@ -1224,9 +1224,9 @@ async def test_a_pull_ends_by_saying_the_index_caught_up(pull_rig, app):
 
 # ------------------------------------------- an upstream that serves the public --
 #
-# From 2026-11-30 the upstream is a mirror at home, refreshed by the library itself from the
-# main site: a host that serves the public. It keeps a catalog without its readers ready
-# for us, and a lock its own writer holds. Everything below is what changes when an
+# From 2026-11-30 the upstream is van, at home: a mirror of the main site at first, a library
+# of its own since 2026-12-22, and a host that serves the public. It keeps a catalog without
+# its readers ready for us, and a lock file, which its own writer held then. Everything below is what changes when an
 # upstream is that, and what holds whatever an upstream is.
 
 

@@ -380,10 +380,11 @@ was) and not in the job history. The requests are in the journal, as every reque
 ## Pull, and the one privilege LibNodes needs
 
 `sync_mode: upstream` (`var/devices.yaml`) makes a node a **pull source and never a push
-target**. There is one: since 2026-11-30 van, which keeps a mirror of the library and
-refreshes it from the production library itself, over the 2.5 Gbps link (`host: vanf`);
-until then sigmaai.au, the production library other admins upload to, which is now out of
-`devices.yaml`. Either is ahead of pi5 rather than behind it. Every writing action — Push
+target**. There is one: since 2026-11-30 van, over the 2.5 Gbps link (`host: vanf`), and
+since 2026-12-22 a library of its own (`ulib.ddns.net`), which admins upload to; until
+then it was a mirror of the one on the VPS, `ulib.sigmaai.au`, which was the upstream
+before it, is out of `devices.yaml`, and has nothing to do with van's or with pi5's now.
+The upstream is ahead of pi5 rather than behind it. Every writing action — Push
 Selected, Full Sync, Replicate, Adopt — refuses such a node at its route *and* in
 `jobs.build_argv` itself, so a code path nobody remembered cannot compose one.
 
@@ -391,9 +392,10 @@ A Pull starts from the node's row, or on a timer where a host sets `LIBNODES_PUL
 (`JobRunner.pull_due`): the same job, labelled `(scheduled pull · whole root)`, which
 opens no dock card — nobody pressed anything — and is followed in the Jobs table. pi5 sets
 it to four hours (since 2026-12-18), as the Pi 3 does (§The Pi 3), the first round one
-interval after a start. So a book uploaded to production is on pi5 within about four hours
-and twenty minutes (van refreshes every 20), and on a mirror only at its next Replicate:
-a Replicate sends pi5's own tree, so one run before the Pull finds nothing to send.
+interval after a start. So a book uploaded to van is on pi5 within about four hours, its
+title perhaps a pull later (van makes its catalog every 20 minutes), and on a mirror only
+at its next Replicate; one uploaded to `ulib.sigmaai.au` does not come at all.
+A Replicate sends pi5's own tree, so one run before the Pull finds nothing to send.
 
 An upstream serves the public, so what it sends is not trusted with this host's own:
 
@@ -411,8 +413,12 @@ Two fields of an upstream's entry, both paths under its target:
 
 - `catalog_file: .data/db/catalog.db` — the upstream keeps a catalog without its readers
   ready (the library's mirror job writes it): the pull fetches it and runs nothing there;
-- `pull_lock: .data/db/replica.lock` — the lock the upstream's own writer holds; the far
-  end's rsync runs under `flock -s -w 900` on it, so the tree never arrives half changed.
+- `pull_lock: .data/db/replica.lock` — a file the far end's rsync runs under
+  (`flock -s -w 900`): a writer there that holds it is waited for. van's refresh job did,
+  until 2026-12-22; nobody does now, and **the line and the file stay all the same**. A
+  file that is not there fails the pull, and it is not there when van's `/Books` is not
+  mounted (`nofail`): without it such a pull finds an empty library and deletes this one,
+  `LIBNODES_PULL_MAX_DELETE` files at each round.
 
 And one of a mirror's: `send_catalog: false` keeps that mirror's own `lib.db` — files only
 — for the host where the library is developed.
