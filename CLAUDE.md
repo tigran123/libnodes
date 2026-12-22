@@ -414,7 +414,7 @@ device nobody registered. `routes/guest.py`, `opds.py`, `templates/guest.html`.
   only. It was public for an evening in 2026-08 and withdrawn; read `deploy/README.md`
   before adding any public vhost.
 - The old Pi 3 (`ssh pi`) runs the guest catalogue only; its fleet is van, an upstream it
-  pulls from every four hours, as pi5 does (`deploy/README.md` §The Pi 3). Giving it a
+  pulls from every four hours, where pi5 pulls by hand (`deploy/README.md` §Pull, §The Pi 3). Giving it a
   device of pi5's means two hosts can push to one device; nothing in the code prevents that.
 - LibNodes only works at the URL root (absolute template URLs, `asset()`, `OPEN_PATHS`).
 - The `/fleet/*` and `/node/*` 308 redirects (`main.py`) keep stale tabs polling; keep them.

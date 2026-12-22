@@ -280,8 +280,8 @@ was not brought across.
 
 Every setting is a `LIBNODES_`-prefixed environment variable or a line in `.env`. The unit
 sets five of them (`LIBRARY_ROOT`, `STATE_DIR`, `CATALOG_DB`, `CONCURRENCY=3`,
-`LOCAL_SERVICE`) and reads `LIBNODES_PASSWORD` and `LIBNODES_PULL_INTERVAL=14400` from
-`/etc/default/libnodes`; everything else runs at its default:
+`LOCAL_SERVICE`) and reads `LIBNODES_PASSWORD` from `/etc/default/libnodes`, where
+`LIBNODES_PULL_INTERVAL` is commented out (§Pull); everything else runs at its default:
 
 | Variable | Default | Notes |
 |---|---|---|
@@ -295,7 +295,7 @@ sets five of them (`LIBRARY_ROOT`, `STATE_DIR`, `CATALOG_DB`, `CONCURRENCY=3`,
 | `LIBNODES_PROBE_BACKOFF_WATCHED` | `30` | the same ceiling while a Devices page is polling |
 | `LIBNODES_WATCH_WINDOW` | `150` | how long after the last Devices request the fleet still counts as watched — above 60s on purpose, since a backgrounded tab polls only once a minute |
 | `LIBNODES_REINDEX_INTERVAL` | `1800` | seconds; `0` disables the periodic rebuild |
-| `LIBNODES_PULL_INTERVAL` | `0` | seconds between the Pulls the service starts on its own, from every upstream node; `0` never. A pull queued, waiting or running holds the next one back, and an upstream that is not answering gets one deferred pull, which starts when it answers. pi5 and the Pi 3 both set `14400`, in `/etc/default/libnodes` |
+| `LIBNODES_PULL_INTERVAL` | `0` | seconds between the Pulls the service starts on its own, from every upstream node; `0` never. A pull queued, waiting or running holds the next one back, and an upstream that is not answering gets one deferred pull, which starts when it answers. The Pi 3 sets `14400`, in `/etc/default/libnodes`; pi5 sets none, and pulls by hand (§Pull) |
 | `LIBNODES_PULL_MAX_DELETE` | `1000` | ceiling on what one Pull may prune from **this host's** library. Hitting it is rsync exit 25: nothing further is deleted and the job says to read the dry run. Negative removes the cap; `0` is rsync's own "delete nothing, but exit 25 if anything would have been" |
 | `LIBNODES_LOG_RETENTION` | `200` | job logs kept on disk |
 | `LIBNODES_PASSWORD` | *(empty)* | the shared login password; **empty means no login at all** |
@@ -390,12 +390,22 @@ Selected, Full Sync, Replicate, Adopt — refuses such a node at its route *and*
 
 A Pull starts from the node's row, or on a timer where a host sets `LIBNODES_PULL_INTERVAL`
 (`JobRunner.pull_due`): the same job, labelled `(scheduled pull · whole root)`, which
-opens no dock card — nobody pressed anything — and is followed in the Jobs table. pi5 sets
-it to four hours (since 2026-12-18), as the Pi 3 does (§The Pi 3), the first round one
-interval after a start. So a book uploaded to van is on pi5 within about four hours, its
-title perhaps a pull later (van makes its catalog every 20 minutes), and on a mirror only
-at its next Replicate; one uploaded to `ulib.sigmaai.au` does not come at all.
-A Replicate sends pi5's own tree, so one run before the Pull finds nothing to send.
+opens no dock card — nobody pressed anything — and is followed in the Jobs table. The Pi 3
+sets it to four hours (§The Pi 3), the first round one interval after a start, and so
+follows van's deletions as it follows its additions.
+
+**pi5 pulls by hand, since 2026-12-22** (Tigran's ruling; every four hours from 2026-12-18
+until then): Dry run first, and the Pull only when what it would delete is what was meant.
+`LIBNODES_PULL_MAX_DELETE` could not be that guard, being asked of each pull alone: a
+thousand files deleted on van, then ten, then a thousand more pass it at three pulls. Until
+that Pull pi5 keeps what van has lost, and lacks what van has gained. A dry run lists no
+more deletions than the cap either: over it, it ends in exit 25 and says how many more
+there are, `(N skipped)`.
+
+A book uploaded to van is on pi5 at its next Pull, its title perhaps at the one after (van
+makes its catalog every 20 minutes), and on a mirror at the Replicate after that: a
+Replicate sends pi5's own tree, so one run before the Pull finds nothing to send. A book
+uploaded to `ulib.sigmaai.au` does not come at all.
 
 An upstream serves the public, so what it sends is not trusted with this host's own:
 
