@@ -402,26 +402,40 @@ that Pull pi5 keeps what van has lost, and lacks what van has gained. A dry run 
 more deletions than the cap either: over it, it ends in exit 25 and says how many more
 there are, `(N skipped)`.
 
-A book uploaded to van is on pi5 at its next Pull, its title perhaps at the one after (van
-makes its catalog every 20 minutes), and on a mirror at the Replicate after that: a
-Replicate sends pi5's own tree, so one run before the Pull finds nothing to send.
+A book uploaded to van is on pi5 at its next Pull, title and all, and on a mirror at the
+Replicate after that: a Replicate sends pi5's own tree and catalog, so one run before the
+Pull finds nothing to send. **There is one database, van's `lib.db`**, and a Pull takes a
+snapshot of it once the files have arrived, so the catalog is never older than the books it
+came with. Until 2026-12-25 it took a second file instead, `catalog.db`, which a timer on
+van made every 20 minutes without the readers: a Pull inside those minutes brought books
+without their titles, and the Replicate after it sent every mirror that gap (29 books that
+day, on super, where an `.inpx` is made from `lib.db`). Tigran's ruling: one database, and
+it must match the books.
+
+**Both jobs end by saying whether it does.** A Pull, after its reindex, and a Replicate,
+after the catalog has gone, compare the catalog's `book_locations` with the library's files
+(`LibraryIndex.catalog_gaps`): `✓ the catalog matches the books here · 20,921 files`, or
+how many files have no entry and how many entries have no file, with the first few of each.
+A mismatch leaves the job done — the books did arrive — and its banner and tab amber,
+`SYNC COMPLETE · … · CHECK THE CATALOG`. What a pull holds back (`/Unsorted/`) and what the
+index never walks (`Recommended/`) are not counted as missing.
 
 An upstream serves the public, so what it sends is not trusted with this host's own:
 
 - `config.PULL_BOUNDARY` is held back from every pull, and a device's `pull_excludes`
   replaces only the preference beside it (`/Unsorted/`): the app's checkout, half-written
-  files, and everything of the upstream's readers — `/.data/db/` whole (the live
-  database, its backups, a lock), the avatars, what readers sent, the GeoIP file;
+  files, `/.data/db/` whole (the live database, which comes as a snapshot instead, its
+  backups and a lock), the avatars, what readers sent, the GeoIP file;
 - `--safe-links`: a link that is absolute or climbs out of the tree is not made;
 - the index admits a link only if it leads into this library's vault, so a link to a file
   of this host's can be neither browsed nor pushed (`library._walk`);
-- the catalog lands beside ours and replaces it only if it is sound, has `books`, and
-  **holds no account** (`jobs.check_catalog`); refused, ours stays and the job says why.
+- the catalog lands beside ours and replaces it only if it is sound and has `books`
+  (`jobs.check_catalog`); refused, ours stays and the job says why. It is the upstream's
+  whole database, so **van's accounts are in pi5's `lib.db`, and in every mirror's after a
+  Replicate**, each 0600: until 2026-12-25 one that held an account was refused.
 
-Two fields of an upstream's entry, both paths under its target:
+One field of an upstream's entry, a path under its target:
 
-- `catalog_file: .data/db/catalog.db` — the upstream keeps a catalog without its readers
-  ready (the library's mirror job writes it): the pull fetches it and runs nothing there;
 - `pull_lock: .data/db/replica.lock` — a file the far end's rsync runs under
   (`flock -s -w 900`): a writer there that holds it is waited for. van's refresh job did,
   until 2026-12-22; nobody does now, and **the line and the file stay all the same**. A
@@ -443,19 +457,23 @@ A Pull runs a preflight and six phases, and only the middle ones need anything s
    deletes what an `--exclude` matched), `--max-delete=$LIBNODES_PULL_MAX_DELETE` refuses a
    runaway — which is what a half-mounted upstream looks like — and the **Dry run lists
    every deletion** under the same cap;
-2. nothing, where the upstream keeps its catalog ready (`catalog_file`). Otherwise
-   snapshot the upstream's catalog **while it keeps serving**, via
+2. snapshot the upstream's catalog **while it keeps serving**, via
    `python3 -c 'sqlite3 … .backup …'` over ssh. `Connection.backup` reads a live WAL
    database without blocking its writer, which is why **production is never stopped**
-   (measured against sigmaai.au's live catalog: 82 tables, 7,224 pages, 1.07 s);
+   (measured against sigmaai.au's live catalog: 82 tables, 7,224 pages, 1.07 s; van's
+   30.6 MB in 0.07 s). The snapshot is written under the home of the user the pull logs in
+   as, `~/.cache/libnodes/pull-snapshot.<this host>.db`, mode 0600: the database's own
+   directory on van is `ulib`'s, which that user may read and not write. So an upstream
+   needs `python3`, and a login that can read its `lib.db` — on van, `tigran` in group
+   `ulib` — and nothing installed;
 3. `systemctl stop urantia-library.service` — **on pi5 only**, and only if it is running
    at that moment (asked again: hours may have passed). A stopped unit is swapped under
    without a quiet window and left stopped;
-4. fetch the catalog as `/Books/.data/db/lib.db.pull-incoming`, check it (sound, `books`,
-   no account), and only then drop it in as `lib.db`, stale `-wal`/`-shm` removed first;
+4. fetch the snapshot as `/Books/.data/db/lib.db.pull-incoming`, check it (sound,
+   `books`), and only then drop it in as `lib.db`, stale `-wal`/`-shm` removed first;
 5. `systemctl start` again, in a `finally`, if phase 3 stopped it. Abort cannot interrupt
    the `systemctl` calls: a killed `stop` client does not cancel the stop;
-6. remove the snapshot from the upstream, where phase 2 took one.
+6. remove the snapshot from the upstream, on a failure too.
 
 So a site of pi5's own would be down for the seconds phases 3-5 take, and the upstream
 never is. pi5 serves no site since 2026-11-29: the unit is inactive, and the swap is made

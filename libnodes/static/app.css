@@ -177,6 +177,10 @@
   background: rgba(178, 61, 49, 0.1);
   border-bottom-color: rgba(178, 61, 49, 0.3);
 }
+:root[data-theme="light"] .dock-banner.is-warn {
+  background: rgba(237, 176, 28, 0.14);
+  border-bottom-color: rgba(138, 106, 18, 0.3);
+}
 :root[data-theme="light"] .dock-card.is-err {
   border-color: rgba(178, 61, 49, 0.4);
 }
@@ -1798,6 +1802,13 @@ a.file-name:hover {
   background: rgba(209, 104, 92, 0.1);
   border-bottom-color: rgba(209, 104, 92, 0.28);
   color: var(--err);
+}
+
+/* Done, and the catalog beside the books is not right (`Job.catalog_warning`). */
+.dock-banner.is-warn {
+  background: rgba(234, 200, 97, 0.1);
+  border-bottom-color: rgba(234, 200, 97, 0.28);
+  color: var(--warn);
 }
 
 .dock-card.is-err {

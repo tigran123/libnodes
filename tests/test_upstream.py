@@ -41,6 +41,7 @@ from libnodes.jobs import (
     mirror_sources,
     service_argv,
     snapshot_argv,
+    snapshot_path,
 )
 from libnodes.scan import scan_argv
 
@@ -341,7 +342,7 @@ def test_the_catalog_leg_names_one_file_on_each_side(app, settings, library):
     argv = build_catalog_argv(
         _device(app, "source"), app.state.lib.devices.config, settings
     )
-    assert argv[-2].endswith("/Books/.data/db/lib.db.pull-snapshot")
+    assert argv[-2] == f"tigran@127.0.0.1:{snapshot_path()}", "from our home there"
     assert argv[-1] == f"{settings.catalog_db}.pull-incoming", "beside ours, until checked"
     assert "-R" not in argv
 
@@ -406,8 +407,8 @@ def test_a_remote_command_survives_the_shell_that_will_re_split_it(
     if head == "python3":
         # And the script the far end would actually receive is valid Python.
         compile(parsed[2], "<snapshot>", "exec")
-        assert parsed[-2].endswith("/lib.db")
-        assert parsed[-1].endswith("/lib.db.pull-snapshot")
+        assert parsed[-2] == "/Books/.data/db/lib.db"
+    assert parsed[-1] == snapshot_path(), "the file one writes, the other removes"
 
 
 def test_the_service_commands_never_shell_out_to_sudo(app, settings):
@@ -1225,8 +1226,10 @@ async def test_a_pull_ends_by_saying_the_index_caught_up(pull_rig, app):
 # ------------------------------------------- an upstream that serves the public --
 #
 # From 2026-11-30 the upstream is van, at home: a mirror of the main site at first, a library
-# of its own since 2026-12-22, and a host that serves the public. It keeps a catalog without
-# its readers ready for us, and a lock file, which its own writer held then. Everything below is what changes when an
+# of its own since 2026-12-22, and a host that serves the public. Its database belongs to
+# the site's own user, which ours may read and not write, and it keeps a lock file, which
+# its own writer held then. Until 2026-12-25 it also kept a second database for us, without
+# its readers, and that one ran behind the books. Everything below is what changes when an
 # upstream is that, and what holds whatever an upstream is.
 
 
@@ -1275,15 +1278,14 @@ def test_the_lock_is_held_on_the_far_end_as_one_shell_word(app, settings):
     assert shlex.split(path.removeprefix("--rsync-path="))[4] == "/My Books/.data/db/replica.lock"
 
 
-def test_a_lock_or_catalog_path_never_leaves_the_target(app, settings):
+def test_a_lock_path_never_leaves_the_target(app, settings):
     from libnodes.models import Device
 
     base = dict(id="u", name="U", host="h", target="/Books", sync_mode="upstream")
     for bad in ("/etc/passwd", "../x", ".data/../../x", "", ".data//db", "./x"):
-        for field in ("catalog_file", "pull_lock"):
-            with pytest.raises(ValueError):
-                Device(**base, **{field: bad})
-    Device(**base, catalog_file=".data/db/catalog.db", pull_lock=".data/db/replica.lock")
+        with pytest.raises(ValueError):
+            Device(**base, pull_lock=bad)
+    Device(**base, pull_lock=".data/db/replica.lock")
 
 
 def test_each_new_field_is_refused_on_the_wrong_kind_of_node(app, settings):
@@ -1294,8 +1296,6 @@ def test_each_new_field_is_refused_on_the_wrong_kind_of_node(app, settings):
     base = dict(id="d", name="D", host="h", target="/Books")
     for mode in ("books", "mirror"):
         with pytest.raises(ValueError, match="for an upstream"):
-            Device(**base, sync_mode=mode, catalog_file=".data/db/catalog.db")
-        with pytest.raises(ValueError, match="for an upstream"):
             Device(**base, sync_mode=mode, pull_lock=".data/db/replica.lock")
     for mode in ("books", "upstream"):
         with pytest.raises(ValueError, match="for a mirror"):
@@ -1305,39 +1305,112 @@ def test_each_new_field_is_refused_on_the_wrong_kind_of_node(app, settings):
     assert Device(**base, sync_mode="books").sends_catalog is False
 
 
-def test_a_ready_catalog_is_fetched_by_its_own_path(app, settings, library):
+def test_there_is_no_second_database_to_name(app, settings):
+    """`catalog_file` named a catalog the upstream made on a timer, and a pull that fell
+    between two of its runs brought books without their titles (29, on 2026-12-25). The
+    key is refused now rather than ignored: a devices.yaml that still has it is one whose
+    owner believes the pull reads that file."""
+    from libnodes.models import Device
+
+    with pytest.raises(ValueError, match="catalog_file"):
+        Device(id="u", name="U", host="h", target="/Books", sync_mode="upstream",
+               catalog_file=".data/db/catalog.db")
+
+
+def test_the_snapshot_is_written_where_our_user_may_write(app, settings, library):
+    """Read under the target, written under our home there: the database's directory on a
+    host that serves is the site's own user's (van: `drwxr-x--- ulib ulib`)."""
     settings.catalog_db = library / ".data" / "db" / "lib.db"
-    _declare(app, settings, "source", "catalog_file: .data/db/catalog.db")
-    argv = build_catalog_argv(_device(app, "source"), app.state.lib.devices.config, settings)
-    assert argv[-2] == "tigran@127.0.0.1:/Books/.data/db/catalog.db"
-    assert argv[-1] == f"{settings.catalog_db}.pull-incoming"
+    argv = snapshot_argv(_device(app, "source"), app.state.lib.devices.config, settings)
+    words = shlex.split(argv[-1])
+    assert words[-2] == "/Books/.data/db/lib.db"
+    assert words[-1] == snapshot_path()
+    assert not words[-1].startswith("/") and "/Books" not in words[-1]
 
 
-async def test_a_pull_from_an_upstream_with_its_catalog_ready_runs_nothing_there(
-    pull_rig, app, settings
-):
-    """No snapshot written on the upstream and none to remove: the two rsyncs are the
-    whole of what reaches it."""
-    _declare(app, settings, "source", "catalog_file: .data/db/catalog.db")
-    job = await pull_rig.run()
-    assert pull_rig.steps() == ["is-active", "start", "pull", "is-active", "stop", "catalog",
-                                "start"]
-    assert job.state == "done" and not job.catalog_warning
+def test_two_hosts_that_pull_from_one_upstream_have_a_snapshot_each(monkeypatch):
+    """pi5 pulls by hand and the Pi 3 every four hours: with one name, either could fetch
+    the other's half-written file or remove it before it was fetched."""
+    import socket
+
+    names = set()
+    for host in ("pi5", "pi", "pi.lan", "bad name;rm"):
+        monkeypatch.setattr(socket, "gethostname", lambda host=host: host)
+        names.add(snapshot_path())
+    assert names == {
+        ".cache/libnodes/pull-snapshot.pi5.db",
+        ".cache/libnodes/pull-snapshot.pi.db",
+        ".cache/libnodes/pull-snapshot.bad-name-rm.db",
+    }
+
+
+def test_the_snapshot_is_the_live_database_as_it_stands(tmp_path):
+    """The script itself, run as the far end would run it, against a database a writer
+    still has open in WAL mode with rows that are only in its log. Everything committed is
+    in the copy -- the readers too -- the copy is ours alone to read, and one left by a pull
+    that died is replaced, not appended to."""
+    import sqlite3
+    import subprocess
+    import sys
+
+    from libnodes.jobs import _SNAPSHOT_PY
+
+    live = tmp_path / "db" / "lib.db"
+    live.parent.mkdir()
+    writer = sqlite3.connect(live)
+    writer.execute("PRAGMA journal_mode = WAL")
+    writer.executescript(
+        "CREATE TABLE books (id TEXT PRIMARY KEY, title TEXT);"
+        "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT);"
+    )
+    writer.execute("INSERT INTO books VALUES ('a', 'In the log')")
+    writer.execute("INSERT INTO users(email) VALUES ('reader@example.com')")
+    writer.commit()
+    assert Path(f"{live}-wal").stat().st_size > 0, "the row is in the log, not the file"
+
+    home = tmp_path / "home"
+    home.mkdir()
+    dest = home / ".cache" / "libnodes" / "pull-snapshot.here.db"
+    for _ in range(2):  # the second run meets the first one's file
+        out = subprocess.run(
+            [sys.executable, "-c", _SNAPSHOT_PY, str(live),
+             ".cache/libnodes/pull-snapshot.here.db"],
+            cwd=home, capture_output=True, text=True, check=True,
+        )
+        assert out.stdout.startswith("# snapshot ")
+    writer.close()
+
+    assert dest.stat().st_mode & 0o777 == 0o600
+    assert dest.parent.stat().st_mode & 0o777 == 0o700
+    copy = sqlite3.connect(dest)
+    assert copy.execute("SELECT title FROM books").fetchall() == [("In the log",)]
+    assert copy.execute("SELECT count(*) FROM users").fetchone() == (1,)
+    assert check_catalog(dest) is None
+
+
+async def test_a_pull_takes_the_catalog_after_the_books_and_whole(pull_rig):
+    """The snapshot is taken once the files are here, so it is never older than they are;
+    and it is the upstream's one database, readers and all, which is no longer refused."""
     import sqlite3
 
-    conn = sqlite3.connect(settings.catalog_db)
+    _catalog_file(pull_rig.upstream_catalog, accounts=2)
+    job = await pull_rig.run()
+    steps = pull_rig.steps()
+    assert steps.index("pull") < steps.index("snapshot") < steps.index("catalog")
+    assert steps[-1] == "cleanup", "and the snapshot does not stay on the upstream"
+    assert job.state == "done" and not job.catalog_warning
+    conn = sqlite3.connect(pull_rig.settings.catalog_db)
     assert conn.execute("SELECT title FROM books").fetchall() == [("A Title",)]
+    assert conn.execute("SELECT count(*) FROM users").fetchone() == (2,)
     assert not pull_rig.incoming.exists()
 
 
-@pytest.mark.parametrize("what", ["accounts", "garbage", "no books", "nothing"])
+@pytest.mark.parametrize("what", ["garbage", "no books", "nothing"])
 async def test_a_catalog_that_arrives_unfit_never_replaces_ours(pull_rig, what):
     """Ours stays, its write-ahead log with it, and the reader is started again."""
     import sqlite3
 
-    if what == "accounts":
-        _catalog_file(pull_rig.upstream_catalog, accounts=2)
-    elif what == "garbage":
+    if what == "garbage":
         pull_rig.upstream_catalog.write_bytes(b"SQLite format 3\x00" + b"\xff" * 4000)
     elif what == "no books":
         pull_rig.upstream_catalog.unlink()
@@ -1350,8 +1423,6 @@ async def test_a_catalog_that_arrives_unfit_never_replaces_ours(pull_rig, what):
     job = await pull_rig.run()
     assert job.state == "done", "the books did arrive"
     assert "refused" in job.catalog_warning
-    if what == "accounts":
-        assert "accounts" in job.catalog_warning
     assert pull_rig.settings.catalog_db.read_text(encoding="utf-8") == "old catalog"
     assert wal.read_text(encoding="utf-8") == "ours"
     assert pull_rig.steps()[-2:] == ["start", "cleanup"]
@@ -1363,7 +1434,7 @@ def test_the_check_opens_nothing_beside_what_it_reads(tmp_path):
     path = _catalog_file(tmp_path / "c.db")
     assert check_catalog(path) is None
     assert sorted(p.name for p in tmp_path.iterdir()) == ["c.db"]
-    assert "accounts" in check_catalog(_catalog_file(tmp_path / "d.db", accounts=1))
+    assert check_catalog(_catalog_file(tmp_path / "d.db", accounts=1)) is None
     assert check_catalog(tmp_path / "absent.db") is not None
 
 
@@ -1376,15 +1447,157 @@ def test_a_mirror_may_keep_its_own_catalog(app, settings, library):
     assert lib.jobs.submit(_device(app, "thinkpad"), mirror_sources(settings)).catalog is False
 
 
-async def test_the_pull_dialog_says_what_a_ready_catalog_changes(client, app, settings, library):
+async def test_the_pull_dialog_shows_every_command_it_runs_on_the_upstream(
+    client, app, settings, library
+):
+    """The snapshot and its removal are the two things a Pull runs there besides rsync,
+    and the dialog is where they are read before they run."""
+    import html
+
     settings.catalog_db = library / ".data" / "db" / "lib.db"
-    _declare(app, settings, "source", "catalog_file: .data/db/catalog.db",
-             "pull_lock: .data/db/replica.lock")
-    body = (await client.get("/device/source/menu")).text
-    assert "keeps its catalog ready" in body
-    assert "nothing to remove from the upstream" in body
+    _declare(app, settings, "source", "pull_lock: .data/db/replica.lock")
+    body = html.unescape((await client.get("/device/source/menu")).text)
+    assert "python3 -c" in body and "s.backup(d)" in body
+    assert f"rm -f {snapshot_path()}" in body
     assert "flock" in body and "pull-incoming" in body
-    assert "python3 -c" not in body and "rm -f" not in body, "no command run on the upstream"
+    assert "holds an account" not in body and "keeps its catalog ready" not in body
+
+
+# ------------------------------------------------ the catalog matches the books --
+#
+# The catalog and the files are made at different moments, and nothing compared them: on
+# 2026-12-25 a pull brought 29 books without their rows, ended green, and the Replicate
+# after it sent that catalog to super and ended green too. Both jobs now end by saying
+# whether the two agree, and draw amber when they do not.
+
+
+def _catalog_of(path: Path, locations: Sequence[str]) -> Path:
+    """A catalog holding a location for each of `locations`, as the library keeps them."""
+    import sqlite3
+
+    path.unlink(missing_ok=True)
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        "CREATE TABLE books (id TEXT PRIMARY KEY, title TEXT, author TEXT);"
+        "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT);"
+        "CREATE TABLE book_locations ("
+        " symlink_path VARCHAR PRIMARY KEY, hash_id VARCHAR NOT NULL);"
+    )
+    conn.executemany(
+        "INSERT INTO book_locations VALUES (?, ?)", [(loc, "ab" * 32) for loc in locations]
+    )
+    conn.commit()
+    conn.close()
+    return path
+
+
+async def _dock(app) -> str:
+    import httpx
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        return (await c.get("/jobs/dock")).text
+
+
+async def test_a_pull_ends_by_saying_the_catalog_matches_the_books(pull_rig, app, settings):
+    """After the reindex, which is when the index has heard of the books that came; in the
+    log as well, which was closed with the phases."""
+    files = sorted(app.state.lib.index.all_file_paths())
+    assert files
+    _catalog_of(pull_rig.upstream_catalog, files)
+    job = await pull_rig.run()
+    lines = [text for _, text in app.state.lib.jobs.terminal(job.id)]
+    said = f"✓ the catalog matches the books here · {len(files):,} files"
+    assert lines[-1] == said
+    assert said in (settings.logs_dir / f"{job.id}.log").read_text(encoding="utf-8")
+    assert job.state == "done" and not job.catalog_warning
+    dock = await _dock(app)
+    assert "dock-banner is-ok" in dock and "CHECK THE CATALOG" not in dock
+
+
+async def test_a_pull_whose_catalog_does_not_match_the_books_is_amber(pull_rig, app, settings):
+    """Done, because the books did arrive; and not green, because a book without its row has
+    no title here and is in nothing made from the catalog."""
+    files = sorted(app.state.lib.index.all_file_paths())
+    _catalog_of(pull_rig.upstream_catalog, [*files[1:], "Fiction/Gone/Away.epub"])
+    job = await pull_rig.run()
+    assert job.state == "done"
+    assert job.catalog_warning == (
+        f"the catalog does not match the books here — 1 file not in it ({files[0]}), "
+        "1 of its entries has no file (Fiction/Gone/Away.epub)"
+    )
+    assert job.catalog_warning in (settings.logs_dir / f"{job.id}.log").read_text(
+        encoding="utf-8"
+    )
+    dock = await _dock(app)
+    assert "dock-banner is-warn" in dock and "dock-banner is-ok" not in dock
+    assert "CHECK THE CATALOG" in dock
+    assert dock.count("dot dot-warn") == 2, "the tab and the banner"
+
+
+async def test_what_a_pull_holds_back_is_not_missing_from_the_library(pull_rig, app):
+    """The upstream's catalog lists what it has. `/Unsorted/` is not pulled, and the index
+    never walks `Recommended/`: a location under either is no gap."""
+    files = sorted(app.state.lib.index.all_file_paths())
+    _catalog_of(
+        pull_rig.upstream_catalog,
+        [*files, "Unsorted/Images/ubuntu.iso", "Recommended/The Book.pdf"],
+    )
+    job = await pull_rig.run()
+    assert not job.catalog_warning
+
+
+async def test_an_earlier_catalog_warning_stays_the_headline(pull_rig, app):
+    """A snapshot that failed is why the old catalog lacks the new books: the cause stays
+    the warning, and the count is the line under it."""
+    files = sorted(app.state.lib.index.all_file_paths())
+    _catalog_of(pull_rig.settings.catalog_db, files[1:])
+    pull_rig.codes["snapshot"] = 1
+    job = await pull_rig.run()
+    assert job.catalog_warning == "catalog not refreshed — the upstream snapshot failed"
+    lines = [text for _, text in app.state.lib.jobs.terminal(job.id)]
+    assert lines[-1].startswith("the catalog does not match the books here — 1 file not in it")
+
+
+@pytest.mark.parametrize("matches", [True, False])
+async def test_a_replicate_ends_by_saying_whether_the_catalog_matches_the_books(
+    app, settings, library, tmp_path, trace, monkeypatch, matches
+):
+    """The replica has just been given our tree and our catalog, so what is true of the two
+    here is true there, and the Replicate is the job that says so."""
+    import io
+
+    import libnodes.jobs as J
+
+    lib = app.state.lib
+    files = sorted(lib.index.all_file_paths())
+    settings.catalog_db = library / ".data" / "db" / "lib.db"
+    settings.catalog_db.parent.mkdir(parents=True, exist_ok=True)
+    _catalog_of(settings.catalog_db, files if matches else files[2:])
+    settings.local_service = ""
+    for name in ("remote_sidecar_argv", "replicate_catalog_argv"):
+        monkeypatch.setattr(
+            J, name, lambda *a, name=name, **k: _recorder(tmp_path, trace, name, 0)
+        )
+
+    mirror = _device(app, "thinkpad")
+    job = lib.jobs.submit(mirror, mirror_sources(settings), deferred=True)
+    log = io.StringIO()
+    await lib.jobs._replicate_catalog(job, log)
+
+    assert trace.read_text(encoding="utf-8").split() == [
+        "remote_sidecar_argv", "replicate_catalog_argv"]
+    assert not Path(f"{settings.catalog_db}.replicate-snapshot").exists()
+    if matches:
+        assert not job.catalog_warning
+        assert f"✓ the catalog matches the books on {mirror.name} · {len(files):,} files" in (
+            log.getvalue())
+    else:
+        assert job.catalog_warning.startswith(
+            f"the catalog does not match the books on {mirror.name} — 2 files not in it "
+            f"({files[0]}, {files[1]})"
+        )
+        assert job.catalog_warning in log.getvalue()
 
 
 # ------------------------------------------------------------ scheduled pulls --

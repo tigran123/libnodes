@@ -28,7 +28,7 @@
                 hx-get="/jobs/dock?active={{ job.id }}"
                 hx-target="#job-dock"
                 hx-swap="innerHTML">
-          <span class="dot {{ 'dot-accent dot-pulse' if job.state == 'running' else ('dot-ok' if job.state == 'done' else ('dot-err' if job.state in ('failed','aborted') else 'dot-dim')) }}"></span>
+          <span class="dot {{ 'dot-accent dot-pulse' if job.state == 'running' else (('dot-warn' if job.catalog_warning else 'dot-ok') if job.state == 'done' else ('dot-err' if job.state in ('failed','aborted') else 'dot-dim')) }}"></span>
           {{ device.display_abbr if device else job.device_id }} · {{ short_path(job.label, 1) }}
         </button>
       {% endfor %}

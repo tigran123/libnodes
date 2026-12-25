@@ -61,16 +61,19 @@ SIDECAR_DIR_SUFFIX = ".sdr"
 # exclude matched, so these also survive the pull's --delete.
 #
 # Two lists. PULL_BOUNDARY is held back from every pull, and a device's `pull_excludes`
-# cannot replace it: an upstream is a host that serves the public, and what it keeps of
-# its readers is not this host's to hold.
+# cannot replace it: an upstream is a host that serves the public, and the files it keeps
+# of its readers are not this host's to hold. Its one database is another matter since
+# 2026-12-25: that comes whole, readers and all, so that it matches the books
+# (`jobs._SNAPSHOT_PY`).
 #
 #   /urantia-library/  This host's own instance: its secrets.env holds per-host URLs, and
 #                      pulling the upstream's would point this host's site at it.
 #   /.data/staging/    Half-written uploads: a torn blob would not hash to its own name.
 #   /.data/.replica/   A mirror's half-fetched files, the same hazard by another name.
-#   /.data/db/         The live database, its backups and a mirror's lock: accounts,
-#                      sessions, addresses. The catalog comes in its own phase, without
-#                      them (`jobs._run_pull`, `jobs.check_catalog`).
+#   /.data/db/         The live database, its nightly backups and a lock. rsync would
+#                      read a WAL database's three files at three instants; the catalog
+#                      comes in its own phase, as one consistent snapshot of that database
+#                      (`jobs._run_pull`, `jobs.check_catalog`). The backups stay there.
 #   /.data/avatars/    Readers' pictures.
 #   /.data/feedback_attachments/  What readers sent the admins.
 #   /.data/geoip/      A licensed address database, of use only to a host that serves.
@@ -379,10 +382,6 @@ devices:
     # Optional. Defaults to config.PULL_EXCLUDES; override to narrow it. PULL_BOUNDARY is
     # held back whatever this says.
     # pull_excludes: ["/Unsorted/Ubuntu26-Portable/"]
-    # Optional. The upstream keeps a catalog without its readers ready at this path, under
-    # its target: the pull fetches it and runs nothing there. Without it, a Pull snapshots
-    # the upstream's live catalog, which must then hold no account to be taken.
-    # catalog_file: .data/db/catalog.db
     # Optional. A file under its target that the pull's far end holds shared while it
     # reads: a writer there that locks it is waited for, and a file that is not there (the
     # upstream's disk not mounted) fails the pull before it deletes anything here.

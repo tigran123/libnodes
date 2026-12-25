@@ -272,10 +272,6 @@ class Device(BaseModel):
     #: entry's reason is. Not merged with `excludes`, which ride on pushes to a device.
     #: config.PULL_BOUNDARY is held back as well, whatever this says.
     pull_excludes: list[str] | None = None
-    #: An upstream's catalog kept ready for us, under its target: a file its own writer
-    #: makes without the readers in it. A pull fetches it and runs no snapshot there. Absent:
-    #: the pull snapshots the upstream's live catalog (`jobs.snapshot_argv`).
-    catalog_file: str | None = None
     #: A lock file under an upstream's target that its own writer holds while it changes the
     #: tree. The pull's far end holds it shared (`flock -s`), so it never reads a tree half
     #: changed; the writer, finding it held, waits for its next turn.
@@ -335,7 +331,7 @@ class Device(BaseModel):
             object.__setattr__(self, "prune", False)
         return self
 
-    @field_validator("catalog_file", "pull_lock")
+    @field_validator("pull_lock")
     @classmethod
     def _inside_the_target(cls, v: str | None) -> str | None:
         """A path under the node's target, as the far end's shell will be given it: relative,
@@ -344,7 +340,7 @@ class Device(BaseModel):
             return v
         parts = v.split("/")
         if not v or v.startswith("/") or ".." in parts or "" in parts or "." in parts:
-            raise ValueError("a path under the target, like .data/db/catalog.db")
+            raise ValueError("a path under the target, like .data/db/replica.lock")
         return v
 
     @model_validator(mode="after")
@@ -352,10 +348,8 @@ class Device(BaseModel):
         """Raised rather than coerced: each of these names a file on one kind of node, and a
         silent no-op would be read as protection. A hot-reload keeps the last good config
         serving and names the line in the Devices chip."""
-        if self.sync_mode != "upstream":
-            for name in ("catalog_file", "pull_lock"):
-                if getattr(self, name) is not None:
-                    raise ValueError(f"{name} is for an upstream node")
+        if self.sync_mode != "upstream" and self.pull_lock is not None:
+            raise ValueError("pull_lock is for an upstream node")
         if self.sync_mode != "mirror" and self.send_catalog is not None:
             raise ValueError("send_catalog is for a mirror node")
         return self

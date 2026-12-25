@@ -17,6 +17,7 @@ import logging
 import os
 import re
 import shlex
+import socket
 import sqlite3
 import subprocess
 import time
@@ -170,6 +171,16 @@ LOG_PROGRESS_INTERVAL = 30.0
 LINE_BATCH = 0.25
 
 
+def _count(n: int, noun: str) -> str:
+    return f"{n:,} {noun}{'' if n == 1 else 's'}"
+
+
+def _some(paths: Sequence[str], limit: int = 3) -> str:
+    """The first few of `paths`, and how many more there are."""
+    more = len(paths) - limit
+    return ", ".join(paths[:limit]) + (f" and {more:,} more" if more > 0 else "")
+
+
 def _log_note(log, text: str) -> None:
     """One of *our* lines in the job log -- a command or a phase marker -- timestamped.
 
@@ -249,7 +260,9 @@ class Job:
     scheduled: bool = False
 
     # Live-only, never persisted.
-    #: The files landed but the catalog beside them was not refreshed; the dock draws amber.
+    #: The files landed but the catalog beside them is not right: not refreshed, not sent,
+    #: or not matching the books (`JobRunner._check_catalog_matches`). The dock's banner and
+    #: tab draw amber for it, and the line itself is in the terminal and the log.
     catalog_warning: str = ""
     #: The phase running, for the dock. Separate from `pct`, which means the transfer only.
     phase: str = ""
@@ -723,18 +736,19 @@ def _require_catalog_rel(settings: Settings) -> str:
     return rel
 
 
-def _catalog_excludes(settings: Settings, snapshot_suffix: str) -> list[str]:
-    """Keep the live catalog out of a bulk pass: the database, its WAL pair and the named
-    snapshot, one by one. rsync reads a WAL database's three files at three instants, so a
-    checkpoint between them hands over a torn catalog; it travels in its own phase instead.
-    By name rather than `/.data/db/`, so anything else living there still moves."""
+def _catalog_excludes(settings: Settings, snapshot_suffix: str | None = None) -> list[str]:
+    """Keep the live catalog out of a bulk pass: the database, its WAL pair and, where a
+    snapshot is taken beside it (a Replicate's), that too, one by one. rsync reads a WAL
+    database's three files at three instants, so a checkpoint between them hands over a
+    torn catalog; it travels in its own phase instead. By name rather than `/.data/db/`,
+    so anything else living there still moves."""
     rel = catalog_rel(settings)
     if not rel:
         return []
-    return [
-        f"--exclude=/{rel}{side}"
-        for side in ("", *CATALOG_SIDECARS, snapshot_suffix, INCOMING_SUFFIX)
-    ]
+    sides = ["", *CATALOG_SIDECARS, INCOMING_SUFFIX]
+    if snapshot_suffix:
+        sides.insert(-1, snapshot_suffix)
+    return [f"--exclude=/{rel}{side}" for side in sides]
 
 
 def _one_file_rsync(device: Device, config: DevicesFile, dry_run: bool = False) -> list[str]:
@@ -756,23 +770,51 @@ def _one_file_rsync(device: Device, config: DevicesFile, dry_run: bool = False) 
 #: had the file open -- and removed before a new catalog lands.
 CATALOG_SIDECARS = ("-wal", "-shm")
 
-#: Where the upstream snapshots its own catalog: beside it, not in the far end's staging.
-SNAPSHOT_SUFFIX = ".pull-snapshot"
+#: Where the upstream's snapshot is written: under the home of the user the pull logs in
+#: as, the one place there it can count on writing. Not beside the database: on a host that
+#: serves the public that directory is the site's own user's, which the deploying user may
+#: read and not write (van: `drwxr-x--- ulib ulib`, and the first pull from it would have
+#: failed there, 2026-11-30).
+SNAPSHOT_DIR = ".cache/libnodes"
+
+
+def snapshot_path() -> str:
+    """The snapshot's path on the upstream, relative to our user's home there.
+
+    Named after *this* host: two hosts pull from one upstream (pi5 by hand, the Pi 3 every
+    four hours), and with one name between them either could fetch the other's half-written
+    file, or remove it before it was fetched.
+    """
+    host = re.sub(r"[^A-Za-z0-9_-]+", "-", socket.gethostname().split(".")[0]).strip("-")
+    return f"{SNAPSHOT_DIR}/pull-snapshot.{host or 'host'}.db"
+
 
 #: Where a pulled catalog lands here, beside ours, until `check_catalog` has passed it.
 INCOMING_SUFFIX = ".pull-incoming"
 
 #: The upstream's snapshot, taken with its webapp still serving: `Connection.backup` reads a
-#: WAL database without blocking its writer (82 tables, 7,224 pages, 1.07 s on sigmaai.au).
-#: python3 because that host has no sqlite3 binary. Opened read-write because a read-only
-#: WAL connection still maps the -shm; it writes nothing. One line, so it survives the
-#: remote shell as one quoted word and reads back in the log.
+#: WAL database without blocking its writer (82 tables, 7,224 pages, 1.07 s on sigmaai.au;
+#: van's 30.6 MB in 0.07 s). It is the upstream's one database, whole -- its books and its
+#: readers -- as it stands when the files have just arrived, so it is never older than they
+#: are. It was a second file once, `catalog.db`, which a timer there made every 20 minutes
+#: without the readers: a book pulled inside those minutes arrived without its title, and
+#: a Replicate sent every mirror that gap (29 books on 2026-12-25; Tigran's ruling that
+#: day: one database, and it must match the books).
+#: python3 because that host has no sqlite3 binary. A plain `connect`: SQLite opens a file
+#: we may only read read-only by itself, and reads its WAL through the -shm the site's own
+#: process keeps (measured on van, as a user in the database's group). The umask because
+#: the file holds accounts until `cleanup_argv` removes it. One line, so it survives the
+#: remote shell as one quoted word and reads back in the log; `and`, because a line that
+#: began with a simple statement cannot hold an `if`.
 _SNAPSHOT_PY = (
     "import sqlite3,sys,os; "
-    "s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); "
+    "os.umask(0o77); a,b=sys.argv[1:3]; "
+    "os.makedirs(os.path.dirname(b),exist_ok=True); "
+    "os.path.exists(b) and os.remove(b); "
+    "s=sqlite3.connect(a); d=sqlite3.connect(b); "
     "s.backup(d); d.close(); s.close(); "
     # Double quotes inside, because shlex wraps the script in single ones.
-    'print("# snapshot %d bytes" % os.path.getsize(sys.argv[2]))'
+    'print("# snapshot %d bytes" % os.path.getsize(b))'
 )
 
 
@@ -814,7 +856,7 @@ def build_pull_argv(
     for pattern in (*PULL_BOUNDARY, *device.pull_excludes_with(PULL_EXCLUDES)):
         argv.append(f"--exclude={pattern}")
 
-    argv += _catalog_excludes(settings, SNAPSHOT_SUFFIX)
+    argv += _catalog_excludes(settings)
 
     # After the excludes, which are what keeps this from being a whole-library prune.
     argv.append("--delete")
@@ -849,20 +891,19 @@ def build_catalog_argv(
     settings: Settings,
     dry_run: bool = False,
 ) -> list[str]:
-    """One file: the upstream's catalog -- the one it keeps ready (`catalog_file`), or the
-    snapshot phase 2 took -- landing beside ours as `lib.db.pull-incoming`.
+    """One file: the snapshot phase 2 took of the upstream's catalog, landing beside ours
+    as `lib.db.pull-incoming`.
 
-    Named on both sides. No -R for the reason in PULL_FLAGS — with it this would arrive at
-    `<library_root>/<target>/…` instead. It replaces our `lib.db` only once
+    Named on both sides; the far one is relative, which rsync reads from our user's home
+    there (`snapshot_path`). No -R for the reason in PULL_FLAGS — with it this would arrive
+    at `<library_root>/<that path>` instead. It replaces our `lib.db` only once
     `check_catalog` has passed it, by a rename, so the swap itself is atomic; the service
     stop exists so nothing holds the old file open and so the stale -wal beside it can go
     first.
     """
-    rel = _require_catalog_rel(settings)
+    _require_catalog_rel(settings)
     argv = _one_file_rsync(device, config, dry_run=dry_run)
-    target = device.target.rstrip("/")
-    remote = device.catalog_file or f"{rel}{SNAPSHOT_SUFFIX}"
-    argv.append(f"{device.effective_user}@{device.host}:{target}/{remote}")
+    argv.append(f"{device.effective_user}@{device.host}:{snapshot_path()}")
     argv.append(f"{settings.catalog_db}{INCOMING_SUFFIX}")
     return argv
 
@@ -871,10 +912,10 @@ def check_catalog(path: Path) -> str | None:
     """Why the catalog at `path` may not become ours, or None if it may.
 
     It came from a host that serves the public. It must be a sound database with the
-    `books` the index reads titles from, and it must hold no account: an upstream's readers
-    are its own, and this host keeps none of them (config.PULL_BOUNDARY holds back their
-    files for the same reason). Opened read-only and immutable, so nothing is written
-    beside it, with `trusted_schema` off, so nothing in its schema runs a function.
+    `books` the index reads titles from. It is the upstream's whole database, so it holds
+    that host's accounts, and that is no longer a reason to refuse it (see `_SNAPSHOT_PY`).
+    Opened read-only and immutable, so nothing is written beside it, with `trusted_schema`
+    off, so nothing in its schema runs a function.
     """
     uri = f"file:{urllib.parse.quote(str(path))}?mode=ro&immutable=1"
     try:
@@ -890,10 +931,6 @@ def check_catalog(path: Path) -> str | None:
         }
         if "books" not in tables:
             return "it has no books table"
-        if "users" in tables and conn.execute(
-            "SELECT EXISTS (SELECT 1 FROM users)"
-        ).fetchone()[0]:
-            return "it holds accounts, which this host does not keep"
         return None
     except sqlite3.Error as exc:
         return f"it cannot be read ({exc})"
@@ -902,41 +939,26 @@ def check_catalog(path: Path) -> str | None:
 
 
 def snapshot_argv(device: Device, config: DevicesFile, settings: Settings) -> list[str]:
-    """Ask the upstream to snapshot its own live catalog, without stopping it."""
+    """Ask the upstream to snapshot its own live catalog, without stopping it: read where
+    it lies under the target, written under our user's home (`snapshot_path`)."""
     rel = _require_catalog_rel(settings)
     target = device.target.rstrip("/")
     return _ssh_command(
         device,
         config.defaults,
-        shlex.join(
-            [
-                "python3",
-                "-c",
-                _SNAPSHOT_PY,
-                f"{target}/{rel}",
-                f"{target}/{rel}{SNAPSHOT_SUFFIX}",
-            ]
-        ),
+        shlex.join(["python3", "-c", _SNAPSHOT_PY, f"{target}/{rel}", snapshot_path()]),
     )
 
 
 def cleanup_argv(device: Device, config: DevicesFile, settings: Settings) -> list[str]:
     """Remove the snapshot from the upstream. Best-effort, and never fatal.
 
-    Run on the failure path too: an abandoned `.pull-snapshot` is 30 MB of production disk
-    and would turn up in the next scan's backlog, which is the list that is supposed to
-    mean "books you have not pulled".
+    Run on the failure path too: an abandoned snapshot is 30 MB of somebody else's disk,
+    and a copy of that host's accounts lying outside its database's own directory.
     """
-    rel = _require_catalog_rel(settings)
-    target = device.target.rstrip("/")
-    # Quoted for the same reason, even though nothing in this one has a space today: the
-    # target comes out of a hand-edited devices.yaml, and "it happens to contain no shell
-    # metacharacters" is not a property anything here enforces.
-    return _ssh_command(
-        device,
-        config.defaults,
-        shlex.join(["rm", "-f", f"{target}/{rel}{SNAPSHOT_SUFFIX}"]),
-    )
+    _require_catalog_rel(settings)
+    # One quoted word like every remote command, though nothing in this one has a space.
+    return _ssh_command(device, config.defaults, shlex.join(["rm", "-f", snapshot_path()]))
 
 
 #: The snapshot a *mirror* is sent, taken beside our own catalog. Distinct from the
@@ -951,10 +973,16 @@ def snapshot_catalog(settings: Settings, dest: Path) -> int:
     `Connection.backup`, as the pull's `_SNAPSHOT_PY` does on the far end, so this host's
     reader keeps serving. In-process because the database is local; the caller runs it off
     the event loop.
+
+    Ours alone to read, before a byte is in it: it holds the upstream's accounts since
+    2026-12-25, and `rsync -a` gives the replica's `lib.db` this file's mode (super's was
+    0644). A chmod and not a umask, which is the whole process's and this is a thread.
     """
     src = sqlite3.connect(str(settings.catalog_db))
     try:
         dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.touch(mode=0o600)
+        dest.chmod(0o600)  # one left by a run that died keeps its old mode through touch
         dst = sqlite3.connect(str(dest))
         try:
             src.backup(dst)
@@ -1479,8 +1507,45 @@ class JobRunner:
             ) != 0:
                 job.catalog_warning = "catalog not replicated — the transfer failed"
                 self._append_line(job, job.catalog_warning, "warn")
+                return
         finally:
             snapshot.unlink(missing_ok=True)
+        # The replica now holds our tree (rsync has just compared every file, and deleted
+        # what we lack) and our catalog, so what is true of the two here is true there.
+        await self._check_catalog_matches(
+            job, log, device.excludes_with(config.defaults), where=f"on {device.name}"
+        )
+
+    async def _check_catalog_matches(
+        self, job: Job, log, held_back: Sequence[str], where: str = "here"
+    ) -> None:
+        """Say whether the catalog matches the books, in the terminal and the log, and
+        make it the job's warning when it does not (see `LibraryIndex.catalog_gaps`). An
+        earlier warning stays the headline: it is the cause, and this its measure."""
+        gaps = await asyncio.to_thread(self.index.catalog_gaps, held_back)
+        if gaps is None:
+            return
+        if gaps.ok:
+            text = f"✓ the catalog matches the books {where} · {gaps.files:,} files"
+            _log_note(log, text)
+            self._append_line(job, text, "prog")
+            return
+        parts = []
+        if gaps.unlisted:
+            parts.append(
+                f"{_count(len(gaps.unlisted), 'file')} not in it ({_some(gaps.unlisted)})"
+            )
+        if gaps.absent:
+            n = len(gaps.absent)
+            parts.append(
+                f"{n:,} of its entries {'has' if n == 1 else 'have'} no file "
+                f"({_some(gaps.absent)})"
+            )
+        text = f"the catalog does not match the books {where} — " + ", ".join(parts)
+        _log_note(log, text)
+        self._append_line(job, text, "warn")
+        if not job.catalog_warning:
+            job.catalog_warning = text
 
     async def _capture(self, argv: list[str]) -> str | None:
         """Run a short command and return its stdout, or None if it could not run. In
@@ -1563,21 +1628,16 @@ class JobRunner:
             self._append_line(job, job.catalog_warning, "warn")
             return code
 
-        if device.catalog_file:
-            self._phase(job, "2/6 · snapshot", log)
-            self._append_line(
-                job, f"the upstream keeps its catalog ready · {device.catalog_file}", "prog"
-            )
-        else:
-            self._phase(job, "2/6 · snapshot", log)
-            snap = await self._stream(
-                job, snapshot_argv(device, config, self.settings), log, track=False
-            )
-            if snap != 0:
-                job.catalog_warning = "catalog not refreshed — the upstream snapshot failed"
-                self._append_line(job, job.catalog_warning, "warn")
-                await self._cleanup(job, device, config, log)
-                return code
+        # After the files, so the catalog is never older than the books it came with.
+        self._phase(job, "2/6 · snapshot", log)
+        snap = await self._stream(
+            job, snapshot_argv(device, config, self.settings), log, track=False
+        )
+        if snap != 0:
+            job.catalog_warning = "catalog not refreshed — the upstream snapshot failed"
+            self._append_line(job, job.catalog_warning, "warn")
+            await self._cleanup(job, device, config, log)
+            return code
 
         stopped = False
         try:
@@ -1656,13 +1716,9 @@ class JobRunner:
             incoming.unlink(missing_ok=True)
 
     async def _cleanup(self, job: Job, device: Device, config, log) -> None:
-        """Remove the snapshot from the upstream, on failure too and never fatally: an
-        abandoned one is 30 MB of somebody else's disk, and would show in the backlog.
-        An upstream that keeps its catalog ready was given none to remove."""
+        """Remove the snapshot from the upstream, on failure too and never fatally (see
+        `cleanup_argv`)."""
         self._phase(job, "6/6 · cleanup", log)
-        if device.catalog_file:
-            self._append_line(job, "nothing to remove from the upstream", "prog")
-            return
         try:
             await self._stream(
                 job, cleanup_argv(device, config, self.settings), log, track=False
@@ -1990,6 +2046,15 @@ class JobRunner:
                         f"✓ library reindexed · {meta.entry_count:,} entries{took}",
                         "prog",
                     )
+                    device = self.devices.device(job.device_id)
+                    if device is not None:
+                        # Now, and not in `_run_pull`: the index had to hear of the books
+                        # this pull brought first. The log was closed with the phases.
+                        with log_path.open("a", encoding="utf-8", errors="replace") as log:
+                            await self._check_catalog_matches(
+                                job, log,
+                                (*PULL_BOUNDARY, *device.pull_excludes_with(PULL_EXCLUDES)),
+                            )
 
         self.store.save(job)
         self._ended(job)

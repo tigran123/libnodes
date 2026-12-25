@@ -113,8 +113,10 @@ a symlink, its blob, its cover — and `Number of created files: 0`.
 An upstream serves the public, so a pull adds `--safe-links` (no link that is absolute or
 climbs out of the tree is made), and the index takes a link for a book only if it leads
 into this library's vault: a push dereferences, and a link to a file of this host's own
-would otherwise send that file to a device. The catalog that comes with a pull replaces
-this host's only if it holds no account (`jobs.check_catalog`).
+would otherwise send that file to a device. The catalog that comes with a pull is a
+snapshot of the upstream's one database, taken once the files have arrived, and replaces
+this host's only if it is sound (`jobs.check_catalog`); a Pull and a Replicate both end by
+saying whether it matches the books (`LibraryIndex.catalog_gaps`).
 
 Those last four are why devices declare facts — `fs:` (vfat, exfat, ext4, …),
 `stores_times:` and `sync_mode:` — rather than a flag list: the filesystem, the mount and

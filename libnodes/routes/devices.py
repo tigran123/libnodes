@@ -472,14 +472,9 @@ def _pull_plan(app: AppState, device: Device) -> list[str]:
         )
     step(1, "the library — and prune what this node no longer has, both services still running",
          lambda: build_pull_argv(device, config, app.settings))
-    if device.catalog_file:
-        steps.append(
-            f"2. nothing to run there: the upstream keeps its catalog ready, without its "
-            f"readers, at {device.catalog_file}"
-        )
-    else:
-        step(2, "snapshot the upstream's catalog, without stopping it",
-             lambda: snapshot_argv(device, config, app.settings))
+    step(2, "snapshot the upstream's catalog as it stands now the files are here, "
+         "without stopping it",
+         lambda: snapshot_argv(device, config, app.settings))
     if unit:
         steps.append(
             "3. stop this host's reader, if it is still running\n   "
@@ -490,8 +485,8 @@ def _pull_plan(app: AppState, device: Device) -> list[str]:
             "3. stop this host's reader\n   unavailable — no LIBNODES_LOCAL_SERVICE "
             "declared, so the catalog phase is skipped entirely"
         )
-    step(4, "fetch the catalog beside ours, refuse it if it is unsound or holds an "
-         "account, and only then swap it in",
+    step(4, "fetch the snapshot beside our catalog, refuse it if it is unsound, and only "
+         "then swap it in",
          lambda: build_catalog_argv(device, config, app.settings))
     if unit:
         steps.append(
@@ -503,11 +498,8 @@ def _pull_plan(app: AppState, device: Device) -> list[str]:
         steps.append(
             "5. start it again, whatever happened\n   unavailable — nothing was stopped"
         )
-    if device.catalog_file:
-        steps.append("6. nothing to remove from the upstream")
-    else:
-        step(6, "remove the snapshot from the upstream",
-             lambda: cleanup_argv(device, config, app.settings))
+    step(6, "remove the snapshot from the upstream",
+         lambda: cleanup_argv(device, config, app.settings))
     return steps
 
 

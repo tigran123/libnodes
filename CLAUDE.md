@@ -85,24 +85,43 @@ listed.
   rsync's `deleting` lines). `test_prune.py::test_a_push_retracts_the_rows_it_pruned`.
 - **What a pull never takes is `config.PULL_BOUNDARY`, which a device's `pull_excludes`
   cannot replace** (it replaces only `PULL_EXCLUDES`, the preference). `/.data/db/` is in
-  it whole: an upstream's backups hold its accounts. The upstream serves the public, so a
-  pull also has `--safe-links`. `test_upstream.py::test_the_boundary_holds_whatever_a_device_says`,
+  it whole: the live database comes as a snapshot instead, and the backups are the
+  upstream's own. The upstream serves the public, so a pull also has `--safe-links`.
+  `test_upstream.py::test_the_boundary_holds_whatever_a_device_says`,
   `::test_the_live_pass_skips_the_whole_database_directory`,
   `::test_a_pull_makes_no_link_that_leaves_the_tree`.
+- **The catalog a pull brings is a snapshot of the upstream's one database, taken after
+  the files**, whole (its accounts too, since 2026-12-25), and never a second file the
+  upstream makes on its own clock: `catalog_file` named one, it ran up to 20 minutes behind
+  the books, and the key is now refused. The snapshot is written under our user's home
+  there (`jobs.snapshot_path`, one per pulling host), because the database's directory is
+  not ours to write. `test_upstream.py::test_a_pull_takes_the_catalog_after_the_books_and_whole`,
+  `::test_the_snapshot_is_the_live_database_as_it_stands`,
+  `::test_the_snapshot_is_written_where_our_user_may_write`,
+  `::test_two_hosts_that_pull_from_one_upstream_have_a_snapshot_each`,
+  `::test_there_is_no_second_database_to_name`.
 - **A pulled catalog replaces ours only through `check_catalog`**: it lands as
-  `lib.db.pull-incoming`, and an unsound one, one without `books`, or one holding an
-  account is refused, ours and its WAL left as they were. An upstream with `catalog_file`
-  is asked for that file and runs no snapshot; `pull_lock` is a `--rsync-path` quoted for
-  the far end's shell. `test_upstream.py::test_a_catalog_that_arrives_unfit_never_replaces_ours`,
-  `::test_a_pull_from_an_upstream_with_its_catalog_ready_runs_nothing_there`,
+  `lib.db.pull-incoming`, and an unsound one or one without `books` is refused, ours and
+  its WAL left as they were. `pull_lock` is a `--rsync-path` quoted for the far end's
+  shell. `test_upstream.py::test_a_catalog_that_arrives_unfit_never_replaces_ours`,
   `::test_the_lock_is_held_on_the_far_end_as_one_shell_word`.
+- **A Pull and a Replicate end by comparing the catalog with the books**
+  (`LibraryIndex.catalog_gaps`, `JobRunner._check_catalog_matches`): `book_locations`
+  against the index's files, both ways, less what the job's excludes and `SKIP_TOPLEVEL`
+  hold back. A mismatch is `Job.catalog_warning`, the job stays done, and the dock's banner
+  and tab are amber; an earlier warning stays the headline. A pull asks after its reindex.
+  `test_library.py::test_a_catalogue_is_compared_with_the_files_both_ways`,
+  `::test_what_the_tree_was_given_less_of_is_not_a_gap`,
+  `test_upstream.py::test_a_pull_whose_catalog_does_not_match_the_books_is_amber`,
+  `::test_a_replicate_ends_by_saying_whether_the_catalog_matches_the_books`,
+  `::test_an_earlier_catalog_warning_stays_the_headline`.
 - **The index admits a link only if it leads into this library's vault, by its own words**
   (`library._into_vault`), and counts the rest as `foreign`: a push's -L would send a
   device whatever file of this host's such a link names, and `_resolve` admits only indexed
   paths. `test_library.py::test_a_link_that_leads_anywhere_but_the_vault_is_no_book`.
 - **`send_catalog: false` keeps a mirror's own `lib.db`** (`Device.sends_catalog`, read at
-  submit); `catalog_file`, `pull_lock` and `send_catalog` are *raised* on the wrong mode,
-  not coerced. `test_upstream.py::test_a_mirror_may_keep_its_own_catalog`,
+  submit); `pull_lock` and `send_catalog` are *raised* on the wrong mode, not coerced.
+  `test_upstream.py::test_a_mirror_may_keep_its_own_catalog`,
   `::test_each_new_field_is_refused_on_the_wrong_kind_of_node`.
 - **An `upstream` node is a pull source and never a destination.** `build_argv` raises for
   it, because `JobRunner.submit` composes every writing path including `retry`, and every

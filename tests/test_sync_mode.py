@@ -618,6 +618,26 @@ def test_the_snapshot_is_consistent_and_needs_no_service_stop(settings, library,
     assert rows == ["Urantia"], "a snapshot is the committed state, and all of it"
 
 
+def test_the_snapshot_a_replica_is_sent_is_its_owners_alone_to_read(settings, library, tmp_path):
+    """It holds the upstream's accounts, and `rsync -a` gives the replica's `lib.db` the
+    mode it has here: 0644 would be every user's on that machine to read. So is one left
+    by a run that died, which had whatever mode it was made with."""
+    import sqlite3
+
+    from libnodes.jobs import snapshot_catalog
+
+    settings.catalog_db = library / ".data" / "db" / "lib.db"
+    settings.catalog_db.parent.mkdir(parents=True, exist_ok=True)
+    sqlite3.connect(settings.catalog_db).executescript("CREATE TABLE books (id TEXT);")
+    for name, left_behind in (("new.db", False), ("old.db", True)):
+        dest = tmp_path / name
+        if left_behind:
+            dest.write_bytes(b"")
+            dest.chmod(0o644)
+        snapshot_catalog(settings, dest)
+        assert dest.stat().st_mode & 0o777 == 0o600
+
+
 def test_the_reader_question_refuses_to_ask_about_no_unit(app, settings):
     """`systemctl is-active ''` asks nothing and answers `inactive` — a false all-clear."""
     from libnodes.jobs import remote_reader_argv

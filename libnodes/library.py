@@ -17,6 +17,7 @@ import stat
 import threading
 import time
 import unicodedata
+import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Sequence
@@ -154,6 +155,23 @@ class IndexMeta:
     @property
     def ready(self) -> bool:
         return self.indexed_at is not None
+
+
+@dataclass(frozen=True)
+class CatalogGaps:
+    """Where the catalogue and the library's files part ways (`LibraryIndex.catalog_gaps`)."""
+
+    #: Files in the library.
+    files: int
+    #: Those the catalogue has no location for: books with no title here, and in nothing
+    #: made from the catalogue.
+    unlisted: tuple[str, ...]
+    #: Locations the catalogue holds for files that are not in the library.
+    absent: tuple[str, ...]
+
+    @property
+    def ok(self) -> bool:
+        return not (self.unlisted or self.absent)
 
 
 # --------------------------------------------------------------------- guard --
@@ -589,6 +607,67 @@ class LibraryIndex:
             return set()
         finally:
             conn.close()
+
+    def catalog_gaps(self, held_back: Sequence[str] = ()) -> CatalogGaps | None:
+        """Does the catalogue say what the library's files are, and nothing more?
+
+        Its `book_locations` against the index's files, by path, both ways. The two are made
+        at different moments by different hosts and nothing else compares them: a pull that
+        brought 29 books without their rows ended green, and so did the Replicate that sent
+        that catalogue on (2026-12-25). Both jobs ask this now and say what it finds.
+
+        `held_back` is what the tree was deliberately given less of -- a pull's or a push's
+        exclude patterns -- so a location under one is no gap; neither is one under
+        SKIP_TOPLEVEL, which the index never walks (`Recommended/` holds three). None when
+        there is nothing to compare: no index, no catalogue, or one with no such table.
+        Blocking, tens of milliseconds for 21k files: call it on a worker thread.
+        """
+        catalog = Path(self.settings.catalog_db)
+        if not catalog.exists():
+            return None
+        conn = self._connect()
+        if conn is None:
+            return None
+        try:
+            # mode=ro and not immutable, as `_enrich` opens it: on a host that serves, the
+            # catalogue is a live database with a writer.
+            conn.execute(
+                "ATTACH DATABASE ? AS cat",
+                (f"file:{urllib.parse.quote(str(catalog))}?mode=ro",),
+            )
+            files = conn.execute("SELECT count(*) FROM entries WHERE is_dir = 0").fetchone()[0]
+            # EXCEPT, not NOT EXISTS: it sorts both sides once and needs no index of theirs.
+            unlisted = [r[0] for r in conn.execute(
+                "SELECT path FROM entries WHERE is_dir = 0 "
+                "EXCEPT SELECT symlink_path FROM cat.book_locations"
+            )]
+            absent = [r[0] for r in conn.execute(
+                "SELECT symlink_path FROM cat.book_locations "
+                "EXCEPT SELECT path FROM entries WHERE is_dir = 0"
+            )]
+        except sqlite3.Error:
+            return None
+        finally:
+            conn.close()
+
+        rules = ExcludeRules(held_back)
+
+        def expected_here(path: str) -> bool:
+            parts = path.split("/")
+            if parts[0] in SKIP_TOPLEVEL:
+                return False
+            if rules.matches(path, False):
+                return False
+            # rsync never descends into an excluded directory, so one above it is enough.
+            return not any(
+                rules.matches("/".join(parts[:n]), True) for n in range(1, len(parts))
+            )
+
+        return CatalogGaps(
+            files=int(files),
+            unlisted=tuple(unlisted),
+            absent=tuple(p for p in absent if expected_here(p)),
+        )
 
     # --- writing ---------------------------------------------------------
 

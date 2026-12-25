@@ -6,11 +6,14 @@
      hx-swap="outerHTML">
 
   {% if job.state == 'done' %}
-    <div class="dock-banner is-ok">
-      <span class="dot dot-ok"></span>
+    {#- Amber when the books landed and the catalog beside them is not right: a green
+        banner over that warning was read as "all of it arrived" (2026-12-25). -#}
+    <div class="dock-banner {{ 'is-warn' if job.catalog_warning else 'is-ok' }}">
+      <span class="dot {{ 'dot-warn' if job.catalog_warning else 'dot-ok' }}"></span>
       SYNC COMPLETE · {{ device.name if device else job.device_id }}
       {#- Every byte landed, but a plain SYNC COMPLETE over exit 23 would be its own lie. -#}
       {% if job.exit_code == 23 %} · TIMESTAMPS NOT SET{% endif %}
+      {% if job.catalog_warning %} · CHECK THE CATALOG{% endif %}
       <button class="x"
               hx-post="/jobs/{{ job.id }}/dismiss"
               hx-target="#job-dock" hx-swap="innerHTML">✕</button>

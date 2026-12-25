@@ -586,3 +586,68 @@ def test_a_library_reached_through_a_link_still_serves(guest_library, tmp_path, 
     assert ix.servable(ix.entry("Plain/note.txt")).read_text() == "plain"
     book = ix.entry("Fiction/Joyce/Ulysses.pdf")
     assert ix.servable(book).read_bytes() == b"pdf payload" * 100
+
+
+# ------------------------------------------------ the catalogue and the files --
+
+
+def _locations(path, locations):
+    import sqlite3
+
+    path.unlink(missing_ok=True)
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE book_locations (symlink_path VARCHAR PRIMARY KEY, hash_id VARCHAR)"
+    )
+    conn.executemany("INSERT INTO book_locations VALUES (?, 'x')", [(p,) for p in locations])
+    conn.commit()
+    conn.close()
+
+
+def test_a_catalogue_is_compared_with_the_files_both_ways(index, settings, tmp_path):
+    """A file with no row is a book with no title; a row with no file is a title with no
+    book. Each is named, and a catalogue that lists exactly the files has neither."""
+    files = sorted(index.all_file_paths())
+    settings.catalog_db = tmp_path / "lib.db"
+
+    _locations(settings.catalog_db, files)
+    gaps = index.catalog_gaps()
+    assert gaps.ok and gaps.files == len(files)
+    assert gaps.unlisted == () and gaps.absent == ()
+
+    _locations(settings.catalog_db, [*files[2:], "Fiction/Gone/Away.epub"])
+    gaps = index.catalog_gaps()
+    assert not gaps.ok
+    assert gaps.unlisted == tuple(files[:2])
+    assert gaps.absent == ("Fiction/Gone/Away.epub",)
+
+
+def test_what_the_tree_was_given_less_of_is_not_a_gap(index, settings, tmp_path):
+    """The exclude patterns are rsync's, so a directory pattern holds back all beneath it;
+    and the index never walks a SKIP_TOPLEVEL name, so it cannot be asked about one."""
+    files = sorted(index.all_file_paths())
+    settings.catalog_db = tmp_path / "lib.db"
+    _locations(settings.catalog_db, [
+        *files,
+        "Recommended/The Book.pdf",
+        "Unsorted/Images/deep/ubuntu.iso",
+        "Fiction/Joyce/Ulysses.sdr/metadata.pdf.lua",
+        "Fiction/Gone/Away.epub",
+    ])
+    assert index.catalog_gaps().absent == (
+        "Fiction/Gone/Away.epub",
+        "Fiction/Joyce/Ulysses.sdr/metadata.pdf.lua",
+        "Unsorted/Images/deep/ubuntu.iso",
+    )
+    assert index.catalog_gaps(["/Unsorted/", "*.sdr/"]).absent == ("Fiction/Gone/Away.epub",)
+
+
+def test_with_nothing_to_compare_there_is_no_answer(index, settings, tmp_path):
+    """No catalogue, or one from before `book_locations`: None, which is not "they match"."""
+    import sqlite3
+
+    settings.catalog_db = tmp_path / "absent.db"
+    assert index.catalog_gaps() is None
+    settings.catalog_db = tmp_path / "old.db"
+    sqlite3.connect(settings.catalog_db).executescript("CREATE TABLE books (id TEXT);")
+    assert index.catalog_gaps() is None
